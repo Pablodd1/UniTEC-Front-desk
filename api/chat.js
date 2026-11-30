@@ -218,6 +218,9 @@ export default async function handler(req, res) {
     // Tracks whether a VERIFIED usd price exists for this turn (declared before buildPayload
     // because the price block is assembled inside it).
     let biPricesKnown = false;
+    // Blocks computed by buildGeminiPayload's injection section, shared with the
+    // non-Gemini provider branches via getContextBlocks() (see below).
+    let sharedBlocks = null;
     const dbg = {};
     // Last line of defence: Building Innovation has no USD list yet, so any amount in a BI
     // reply that was not backed by a verified price row is removed before it reaches the
@@ -626,6 +629,7 @@ ${_bp.rules}`;
         }
       }
 
+      sharedBlocks = blocks;
       if (blocks.length > 0) {
         payload.contents = [
           ...contents.slice(0, -1),
@@ -633,6 +637,22 @@ ${_bp.rules}`;
         ];
       }
       return payload;
+    };
+
+    // Shared product/spec/price blocks for EVERY provider branch. The injection itself lives
+    // in buildGeminiPayload (Gemini-native payload builder); this forces one computation and
+    // returns its blocks so the xAI/Groq/OpenRouter branches carry the SAME context the
+    // Gemini branch does. Without this, a provider reorder (e.g. xAI first) silently strips
+    // prices/specs from every live reply.
+    const getContextBlocks = async () => {
+      if (!sharedBlocks) {
+        try {
+          await buildGeminiPayload(0);
+        } catch (e) {
+          console.warn('[chat] context blocks unavailable:', e?.message || e);
+        }
+      }
+      return sharedBlocks || [];
     };
 
     const candidateModels = ['gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
@@ -680,6 +700,12 @@ ${_bp.rules}`;
         ...(history || []).map(h => ({ role: h.role === 'model' ? 'assistant' : 'user', content: h.text || h.content || '' })),
         { role: 'user', content: message }
       ];
+
+      // Same product/spec/price context the Gemini branch injects — every provider must get it.
+      const ctxBlocks = await getContextBlocks();
+      if (ctxBlocks.length) {
+        formattedMessages[formattedMessages.length - 1].content += '\n\n' + ctxBlocks.join('\n\n');
+      }
 
       let sawError = null;
       let anyText = false;
@@ -773,6 +799,9 @@ ${_bp.rules}`;
       return;
     }
 
+    const ctxBlocksJson = await getContextBlocks();
+    const ctxSuffix = ctxBlocksJson.length ? '\n\n' + ctxBlocksJson.join('\n\n') : '';
+
     for (const apiKey of keys) {
       try {
         const isOpenRouter = apiKey.startsWith('sk-or-') || apiKey.startsWith('sk-proj-') || apiKey === process.env.OPENROUTER_API_KEY;
@@ -787,7 +816,7 @@ ${_bp.rules}`;
               role: h.role === 'model' ? 'assistant' : 'user',
               content: h.text || h.content || ''
             })),
-            { role: 'user', content: message }
+            { role: 'user', content: message + ctxSuffix }
           ];
 
           const apiRes = await fetch('https://api.x.ai/v1/chat/completions', {
@@ -823,7 +852,7 @@ ${_bp.rules}`;
               role: h.role === 'model' ? 'assistant' : 'user',
               content: h.text || h.content || ''
             })),
-            { role: 'user', content: message }
+            { role: 'user', content: message + ctxSuffix }
           ];
 
           const apiRes = await fetch(isGroq ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://openrouter.ai/api/v1/chat/completions', {
@@ -975,3 +1004,4 @@ ${_bp.rules}`;
 }
 // force redeploy Thu Oct  1 07:11:47 AM CST 2026
 // force rebuild Sun Oct  4 13:52:18 EDT 2026
+// force rebuild Mon Nov 30 2026 - provider-agnostic context injection (xAI path fix)
