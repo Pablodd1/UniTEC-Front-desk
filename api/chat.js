@@ -801,7 +801,8 @@ ${_bp.rules}`;
               messages: formattedMessages,
               temperature: 0.7
             }),
-            signal: AbortSignal.timeout(12000)
+            // 25s como en streaming: xAI tarda más que 12s en el primer token y caía a Gemini.
+            signal: AbortSignal.timeout(25000)
           });
 
           if (!apiRes.ok) {
