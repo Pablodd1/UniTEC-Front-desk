@@ -72,6 +72,9 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
     () => (conversations as any[]).filter((s) => sessionBrand(s) === currentBrandId),
     [conversations, currentBrandId]
   );
+  // ALERTS state — declarado antes del memo que lo lee (evita TDZ al montar el panel).
+  const [pendingAlerts, setPendingAlerts] = useState<InterventionRequest[]>([]);
+
   // Alerts follow the brand too: an alert whose session belongs to the other company is hidden.
   const brandPendingAlerts = React.useMemo(
     () => (pendingAlerts as any[]).filter((a) => {
@@ -82,7 +85,6 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
   );
 
   // ALERTS: Real-time intervention alert system
-  const [pendingAlerts, setPendingAlerts] = useState<InterventionRequest[]>([]);
   const [dismissedAlertIds, setDismissedAlertIds] = useState<Set<string>>(new Set());
   const [retentionResult, setRetentionResult] = useState<RetentionResult | null>(null);
   const seenInterventionIdsRef = React.useRef<Set<string>>(new Set());
