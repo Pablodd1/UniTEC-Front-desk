@@ -775,9 +775,9 @@ ${_bp.rules}`;
 
     for (const apiKey of keys) {
       try {
-        const isOpenRouter = apiKey.startsWith('sk-or-') || apiKey.startsWith('sk-proj-');
-        const isXAI = apiKey.startsWith('xai-');
-        const isGroq = apiKey.startsWith('gsk_');
+        const isOpenRouter = apiKey.startsWith('sk-or-') || apiKey.startsWith('sk-proj-') || apiKey === process.env.OPENROUTER_API_KEY;
+        const isXAI = apiKey.startsWith('xai-') || apiKey === process.env.XAI_API_KEY;
+        const isGroq = apiKey.startsWith('gsk_') || apiKey === process.env.GROQ_API_KEY;
         let responseText = '';
 
         if (isXAI) {
@@ -813,6 +813,8 @@ ${_bp.rules}`;
 
           const data = await apiRes.json();
           responseText = data.choices?.[0]?.message?.content || '';
+          dbg.provider = isGroq ? 'groq' : 'openrouter';
+          dbg.provider = 'xai';
         } else if (isOpenRouter || isGroq) {
           const formattedMessages = [
             { role: 'system', content: instructions || '' },
@@ -875,6 +877,7 @@ ${_bp.rules}`;
                 const data = await apiRes.json();
                 const candidate = data.candidates?.[0];
                 const part = candidate?.content?.parts?.[0];
+                dbg.provider = dbg.provider || 'gemini';
 
                 responseText = part?.text || '';
                 if (responseText) { modelDone = true; break; }
