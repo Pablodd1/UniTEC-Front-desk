@@ -449,6 +449,7 @@ ${_bp.rules}`;
       .catch(e => console.warn('ctx-health inspect failed:', e?.message));
 
     const keys = [
+      process.env.OPENROUTER_API_KEY,
       process.env.GEMINI_API_KEY,
       process.env.GROQ_API_KEY,
       process.env.XAI_API_KEY,
