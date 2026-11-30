@@ -8,6 +8,8 @@
 //
 // Underscore prefix => Vercel does not expose this file as an endpoint.
 
+import { verifyAdminToken } from './_admin-token.js';
+
 // ── 12 default codes + Spanish labels (exact, per client) ──────────────────
 export const DISPOSITION_DEFAULTS = [
   { code: 'CONTACTO_EFECTIVO', label: 'Contacto efectivo' },
@@ -90,14 +92,21 @@ export function validateDispositionFields(code, payload) {
   return { ok: true };
 }
 
-/** Admin auth: shared ADMIN_SECRET, sent as `Authorization: Bearer <secret>` (same as /api/gemini-key). */
+/** Admin auth: accepts EITHER the shared ADMIN_SECRET bearer (backwards compatible with scripts and
+ *  /api/gemini-key) OR a signed admin session token from /api/admin-auth (12 h, bound to ADMIN_EMAIL). */
 export function verifyAdmin(req) {
   const secret = process.env.ADMIN_SECRET || '';
   if (!secret) return { ok: false, status: 503, error: 'admin_auth_not_configured' };
   const header = String(req?.headers?.authorization || '');
   const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  if (!token || token !== secret) return { ok: false, status: 401, error: 'unauthorized' };
-  return { ok: true };
+  if (!token) return { ok: false, status: 401, error: 'unauthorized' };
+  // 1) Legacy shared secret (scripts, /api/gemini-key).
+  if (token === secret) return { ok: true, auth: 'secret' };
+  // 2) Signed admin session token from /api/admin-auth (bound to ADMIN_EMAIL).
+  const adminEmail = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const verdict = adminEmail ? verifyAdminToken(adminEmail, token) : { ok: false };
+  if (verdict.ok) return { ok: true, auth: 'token', email: verdict.email };
+  return { ok: false, status: 401, error: 'unauthorized' };
 }
 
 /**

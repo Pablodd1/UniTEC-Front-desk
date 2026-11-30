@@ -46,7 +46,12 @@ const DispositionPicker: React.FC<Props> = ({ sessionId, required, done, current
 
   useEffect(() => {
     let alive = true;
-    fetch('/api/disposition-types')
+    const headers: Record<string, string> = {};
+    try {
+      const adminToken = sessionStorage.getItem('unitec_admin_token');
+      if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
+    } catch { /* storage unavailable */ }
+    fetch('/api/disposition-types', { headers })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => { if (alive && Array.isArray(d?.types)) setTypes(d.types.filter((t: DispositionType) => t.active !== false)); })
       .catch(() => {});

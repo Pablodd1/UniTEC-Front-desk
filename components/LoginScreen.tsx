@@ -3,7 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { ShieldCheck, ArrowRight, Lock, Loader2, Mail } from 'lucide-react';
 import { BusinessConfig } from '../types';
 import { auth } from '../firebase';
-import { onAuthStateChanged, signInAnonymously } from 'firebase/auth';
+import { onAuthStateChanged } from 'firebase/auth';
 
 interface LoginScreenProps {
   config: BusinessConfig;
@@ -11,7 +11,7 @@ interface LoginScreenProps {
 }
 
 const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
-  const [email, setEmail] = useState('admin@unitecdesign.com');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -28,48 +28,65 @@ const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
     return () => unsubscribe();
   }, [onLogin]);
 
-  const handleCredentialLogin = (e: React.FormEvent) => {
+  const handleCredentialLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    console.info('[AdminLogin] submit received');
     setIsLoading(true);
     setError('');
 
-    // Normalize email & verify credentials (trim both: copy/paste often adds trailing spaces)
     const normalizedEmail = email.trim().toLowerCase();
-    const normalizedPassword = password.trim();
-
-    if (!normalizedEmail || !normalizedPassword) {
-      console.info('[AdminLogin] empty field — blocked');
+    if (!normalizedEmail || !password) {
       setError('Completa el correo y la contraseña.');
       setIsLoading(false);
       return;
     }
-    if (normalizedEmail === 'admin@unitecdesign.com' && normalizedPassword === 'UnitecAdmin2026!') {
-      console.info('[AdminLogin] credentials OK — opening panel');
+
+    try {
+      const res = await fetch('/api/admin-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: normalizedEmail, password }),
+      });
+
+      let data: { ok?: boolean; error?: string; token?: string; exp?: number } = {};
+      try { data = await res.json(); } catch { /* non-JSON response */ }
+
+      if (res.status === 401) {
+        setError('Credenciales incorrectas');
+        setIsLoading(false);
+        return;
+      }
+      if (res.status === 429) {
+        setError('Demasiados intentos. Espera unos minutos e inténtalo de nuevo.');
+        setIsLoading(false);
+        return;
+      }
+      if (res.status === 503 || data?.error === 'admin_auth_not_configured') {
+        setError('La autenticación del administrador no está configurada en el servidor. Contacta al administrador del sistema.');
+        setIsLoading(false);
+        return;
+      }
+      if (!res.ok || !data?.ok || !data?.token) {
+        setError('No se pudo iniciar sesión. Intenta de nuevo.');
+        setIsLoading(false);
+        return;
+      }
+
       try {
+        sessionStorage.setItem('unitec_admin_token', data.token);
+        sessionStorage.setItem('unitec_admin_exp', String(data.exp ?? ''));
         sessionStorage.setItem('unitec_local_admin', 'true');
       } catch {
         /* storage blocked — continue anyway */
       }
-      // Never block panel entry on a slow auth call: bounded wait (6s) then proceed.
-      Promise.race([
-        signInAnonymously(auth),
-        new Promise((resolve) => setTimeout(resolve, 6000)),
-      ])
-        .catch((err) => console.error('[AdminLogin] anonymous auth failed (continuing):', err))
-        .then(() => {
-          onLogin();
-          setIsLoading(false);
-          // Hard reload after success: guarantees the panel mounts even when the
-          // in-place screen swap silently fails in some browser contexts (verified).
-          window.setTimeout(() => window.location.reload(), 250);
-        });
-    } else {
-      console.info('[AdminLogin] credentials do not match');
-      setTimeout(() => {
-        setError('Correo o contraseña inválidos.');
-        setIsLoading(false);
-      }, 600);
+      onLogin();
+      setIsLoading(false);
+      // Hard reload after success: guarantees the panel mounts even when the
+      // in-place screen swap silently fails in some browser contexts (verified).
+      window.setTimeout(() => window.location.reload(), 250);
+    } catch (err) {
+      console.error('[AdminLogin] network error:', err);
+      setError('No se pudo conectar con el servidor. Intenta de nuevo.');
+      setIsLoading(false);
     }
   };
 
@@ -104,7 +121,7 @@ const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
                             autoCapitalize="none"
                             autoCorrect="off"
                             spellCheck={false}
-                            placeholder="admin@unitecdesign.com"
+                            placeholder="correo@empresa.com"
                             value={email}
                             onChange={(e) => setEmail(e.target.value)}
                             className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-4 py-3 text-xs focus:ring-2 focus:ring-brand-500 outline-none transition-all placeholder:text-slate-300 text-slate-800"
