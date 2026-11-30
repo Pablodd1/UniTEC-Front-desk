@@ -449,10 +449,12 @@ ${_bp.rules}`;
       .catch(e => console.warn('ctx-health inspect failed:', e?.message));
 
     const keys = [
+      // Grok (xAI) primero: es el proveedor activo. Gemini/OpenRouter quedan como respaldo
+      // para que sus fallos no consuman el tiempo de respuesta antes de llegar a xAI.
+      process.env.XAI_API_KEY,
       process.env.OPENROUTER_API_KEY,
       process.env.GEMINI_API_KEY,
       process.env.GROQ_API_KEY,
-      process.env.XAI_API_KEY,
       process.env.GEMINI_BACKUP_KEY,
       process.env.GEMINI_BACKUP_KEY_2,
       process.env.OPENAI_API_KEY,
