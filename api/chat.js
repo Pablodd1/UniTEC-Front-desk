@@ -479,6 +479,8 @@ ${_bp.rules}`;
       { temperature: 0.7, maxOutputTokens: 1200 },
     ];
     const buildGeminiPayload = async (variant = 0) => {
+      // isBI vive en un bloque distinto (if matched.length); declararlo aquí también.
+      const isBI = brandId === 'building';
       const contents = [
         ...(history || []).map(h => ({
           role: h.role === 'model' ? 'model' : 'user',
@@ -685,9 +687,9 @@ ${_bp.rules}`;
 
       for (const apiKey of keys) {
         if (anyText || capsHit()) break;
-        const isXAI = apiKey.startsWith('xai-');
-        const isGroq = apiKey.startsWith('gsk_');
-        const isOpenRouter = apiKey.startsWith('sk-or-') || apiKey.startsWith('sk-proj-');
+        const isXAI = apiKey.startsWith('xai-') || apiKey === process.env.XAI_API_KEY;
+        const isGroq = apiKey.startsWith('gsk_') || apiKey === process.env.GROQ_API_KEY;
+        const isOpenRouter = apiKey.startsWith('sk-or-') || apiKey.startsWith('sk-proj-') || apiKey === process.env.OPENROUTER_API_KEY;
         try {
           if (isXAI || isOpenRouter || isGroq) {
             const sseUrl = isXAI ? 'https://api.x.ai/v1/chat/completions' : isGroq ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://openrouter.ai/api/v1/chat/completions';
