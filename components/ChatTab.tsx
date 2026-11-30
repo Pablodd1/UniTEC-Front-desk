@@ -462,8 +462,8 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
         // Already past 4 minutes since user's last message — send warning immediately
         console.log('Session idle for 4+ minutes. Sending warning immediately.');
         const warningText = language === 'en'
-          ? "Are you still there? If you don't respond in a minute, I'll close the chat."
-          : "Señor/a, ¿aún continuas en línea? Si no hay respuesta en un minuto, cerraré la conversación.";
+          ? "Shall we continue? I can already prepare the quote with what you told me. If I don't hear back in a minute I'll close the chat and we can pick it up whenever you like."
+          : "¿Seguimos con tu proyecto? Con lo que ya me contaste te puedo preparar la cotización. Si no tengo respuesta en un minuto cierro la conversación y la retomamos cuando quieras 😊";
           
         setMessages(prev => {
           if (prev.some(m => String(m.id).startsWith('idle_warning_'))) return prev;
@@ -478,8 +478,8 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
         warningTimer = setTimeout(() => {
           console.log('Session idle for 4 minutes. Sending warning.');
           const warningText = language === 'en'
-            ? "Are you still there? If you don't respond in a minute, I'll close the chat."
-            : "Señor/a, ¿aún continuas en línea? Si no hay respuesta en un minuto, cerraré la conversación.";
+            ? "Shall we continue? I can already prepare the quote with what you told me. If I don't hear back in a minute I'll close the chat and we can pick it up whenever you like."
+            : "¿Seguimos con tu proyecto? Con lo que ya me contaste te puedo preparar la cotización. Si no tengo respuesta en un minuto cierro la conversación y la retomamos cuando quieras 😊";
             
           setMessages(prev => {
             if (prev.some(m => String(m.id).startsWith('idle_warning_'))) return prev;

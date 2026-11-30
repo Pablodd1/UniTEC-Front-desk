@@ -17,14 +17,15 @@ describe('Constants & Chatbot System Prompt Training', () => {
     expect(prompt).toMatch(/573142332147/);
   });
 
-  it('should include the 7 required profession options in the prompt', () => {
+  it('should include the 8 required profession options in the prompt', () => {
     const prompt = getSystemInstruction('es', undefined, 'unitec');
     expect(prompt).toContain('1. Arquitecto');
     expect(prompt).toContain('2. Constructor');
     expect(prompt).toContain('3. Diseñador');
-    expect(prompt).toContain('4. Distribuidor');
-    expect(prompt).toContain('5. Mayorista');
-    expect(prompt).toContain('6. Cliente Final');
-    expect(prompt).toContain('7. Otro');
+    expect(prompt).toContain('4. Ferretero');
+    expect(prompt).toContain('5. Distribuidor');
+    expect(prompt).toContain('6. Mayorista');
+    expect(prompt).toContain('7. Cliente Final');
+    expect(prompt).toContain('8. Otro');
   });
 });
