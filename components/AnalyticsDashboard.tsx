@@ -70,6 +70,9 @@ const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ sessions, googl
   const [lastLoadedAt, setLastLoadedAt] = useState('');
   useEffect(() => {
     let alive = true;
+    // Al cambiar de período, no dejar en pantalla las cifras del período anterior:
+    // si la recarga falla o tarda, se ve "cargando..." en vez de un % congelado.
+    setFunnelData(null);
     const load = () => {
       const qs = range.from ? `?from=${range.from}&to=${range.to}` : '';
       fetch(`/api/analytics${qs}`)
@@ -91,7 +94,7 @@ const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ sessions, googl
       clearInterval(t);
       if (typeof window !== 'undefined') window.removeEventListener('focus', onFocus);
     };
-  }, [range.from, range.to]);
+  }, [range.from, range.to, selectedMonth, timeFilter, selectedDay]);
 
   // ── Lista de sesiones SERVER-SIDE (tabla + contadores) ────────────────────
   // La suscripción Firestore del navegador traía 4.700 docs tarde/incompletos y con createdAt como
@@ -110,7 +113,7 @@ const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ sessions, googl
     load();
     const t = setInterval(load, 60000);
     return () => { alive = false; clearInterval(t); };
-  }, [range.from, range.to]);
+  }, [range.from, range.to, selectedMonth, timeFilter, selectedDay]);
 
   // La tabla y los contadores usan la lista del servidor; respaldo: la del navegador.
   const listSessions: ConversationSession[] = serverSessions ?? sessions;
@@ -205,7 +208,7 @@ const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ sessions, googl
       .then((d) => { if (alive) setGaData(d); })
       .catch((e) => { if (alive) setGaData({ configured: false, error: String(e?.message || e) }); });
     return () => { alive = false; };
-  }, [range.from, range.to]);
+  }, [range.from, range.to, selectedMonth, timeFilter, selectedDay]);
 
   const MONTHS_SPANISH = [
     'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
