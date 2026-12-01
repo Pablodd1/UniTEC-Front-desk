@@ -451,6 +451,14 @@ ${_bp.rules}`;
     inspectConversation({ history: rawHistory || [], newMessage: message, brand: brandId })
       .catch(e => console.warn('ctx-health inspect failed:', e?.message));
 
+    // Regla de moneda por marca: UNITEC cotiza en COP; BI en USD. Evita que el modelo
+    // mezcle monedas cuando el contexto trae ambas o el cliente pregunta el precio.
+    if (brandId === 'building') {
+      instructions += '\n\n[CURRENCY RULE]: Quote ONLY in USD (approximate where converted from COP). Never quote COP as the sale price.';
+    } else {
+      instructions += '\n\n[REGLA DE MONEDA]: La moneda de venta es COP (pesos colombianos). Cotiza en COP. Solo si el cliente pide explicitamente dolares, da una referencia aproximada en USD aclarandolo; nunca presentes el precio principal en USD.';
+    }
+
     const keys = [
       // Grok (xAI) primero: es el proveedor activo. Gemini/OpenRouter quedan como respaldo
       // para que sus fallos no consuman el tiempo de respuesta antes de llegar a xAI.
