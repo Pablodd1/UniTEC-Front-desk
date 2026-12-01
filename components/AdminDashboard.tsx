@@ -72,6 +72,19 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
     () => (conversations as any[]).filter((s) => sessionBrand(s) === currentBrandId),
     [conversations, currentBrandId]
   );
+  // Deep link de una alerta (?session=): si la sesión pertenece a la otra marca, se añade
+  // SOLO ella a la lista del monitor para que pueda seleccionarse; antes el filtro por marca
+  // la excluía y el link abría la lista completa ("me muestra todas las conversaciones").
+  const focusSession = React.useMemo(
+    () => (initialSessionId ? (conversations as any[]).find((s) => s.id === initialSessionId) : null),
+    [conversations, initialSessionId]
+  );
+  const monitorSessions = React.useMemo(() => {
+    if (focusSession && !brandConversations.some((s: any) => s.id === focusSession.id)) {
+      return [...brandConversations, focusSession];
+    }
+    return brandConversations;
+  }, [brandConversations, focusSession]);
   // ALERTS state — declarado antes del memo que lo lee (evita TDZ al montar el panel).
   const [pendingAlerts, setPendingAlerts] = useState<InterventionRequest[]>([]);
 
@@ -2250,7 +2263,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <div className="h-[calc(100vh-200px)] animate-in slide-in-from-bottom-2 duration-500">
                     <ErrorBoundary label="monitor" onReset={() => _setSelectedConversation(null)}>
                     <ConversationMonitor 
-                        sessions={brandConversations}
+                        sessions={monitorSessions}
                         focusSessionId={_selectedConversation?.id ?? initialSessionId ?? null}
                         onSelectSession={(session) => {
                             _setSelectedConversation(session);
