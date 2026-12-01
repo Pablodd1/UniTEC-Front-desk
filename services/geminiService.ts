@@ -224,9 +224,11 @@ export async function* sendMessageToGemini(
       lastProxyError = new Error(`Proxy ${proxyRes.status}: ${errBody.slice(0, 200)}`);
     } catch (proxyError) {
       lastProxyError = proxyError;
-      if (attempt === 0 && !String(proxyError).includes('RATE_LIMITED')) {
-        // Corte de red / timeout transitorio: reintentar una vez antes de mostrar
-        // el mensaje de "problema de conexión" al cliente.
+      // Solo reintentar cuando la petición NO llegó al servidor (TypeError de fetch).
+      // Un TimeoutError puede significar que el servidor YA procesó y grabó el turno:
+      // reintentarlo duplicaba mensajes (reportado por Nancy).
+      const notSent = (proxyError as any)?.name === 'TypeError';
+      if (attempt === 0 && notSent) {
         await sleep(1200);
         continue;
       }
