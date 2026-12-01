@@ -30,8 +30,12 @@
     transition: all 0.3s ease;
   `;
 
+  const BASE_URL = 'https://unitec-front-desk.vercel.app';
+  // v= fuerza un documento nuevo en el iframe: los clientes no pueden hacer hard refresh.
+  let embedVersion = '2026-11-30-1';
+  const buildSrc = () => `${BASE_URL}/?embed=true&brandId=${config.brandId}&lang=${config.language}&v=${embedVersion}`;
   const iframe = document.createElement('iframe');
-  iframe.src = `https://unitec-front-desk.vercel.app/?embed=true&brandId=${config.brandId}&lang=${config.language}`;
+  iframe.src = buildSrc();
   iframe.style.cssText = `
     width: 100%;
     height: 100%;
@@ -70,10 +74,35 @@
   document.body.appendChild(button);
 
   let isOpen = false;
+  let pendingReload = false;
+  let currentBuild = null;
+  const maybeReload = () => {
+    if (!pendingReload || isOpen) return; // no cortar una conversación abierta
+    pendingReload = false;
+    embedVersion = String(Date.now());
+    iframe.src = buildSrc();
+  };
+  const checkVersion = async () => {
+    try {
+      const r = await fetch(`${BASE_URL}/api/version?ts=${Date.now()}`, { cache: 'no-store' });
+      if (!r.ok) return;
+      const d = await r.json();
+      const v = String(d.version || '');
+      if (!v) return;
+      if (currentBuild === null) { currentBuild = v; return; }
+      if (v !== currentBuild) { currentBuild = v; pendingReload = true; maybeReload(); }
+    } catch (_) { /* sin red: se reintenta en el próximo ciclo */ }
+  };
+  setInterval(checkVersion, 60000);
+  setTimeout(checkVersion, 3000);
+  window.addEventListener('visibilitychange', () => { if (!document.hidden) checkVersion(); });
+
   button.addEventListener('click', () => {
     isOpen = !isOpen;
     container.style.display = isOpen ? 'block' : 'none';
     button.style.display = isOpen ? 'none' : 'flex';
+    if (isOpen) maybeReload();
+    else maybeReload();
   });
 
   window.addEventListener('message', (event) => {
@@ -81,6 +110,7 @@
       isOpen = false;
       container.style.display = 'none';
       button.style.display = 'flex';
+      maybeReload();
     }
   });
 
