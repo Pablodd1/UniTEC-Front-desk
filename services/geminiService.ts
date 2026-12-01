@@ -157,7 +157,7 @@ export async function* sendMessageToGemini(
           parentHost: typeof document !== 'undefined' ? (document.referrer || '') : '',
           stream: true,
         }),
-        signal: AbortSignal.timeout(40000)
+        signal: AbortSignal.timeout(55000)
       });
 
       if (proxyRes.status === 429) {
@@ -225,8 +225,10 @@ export async function* sendMessageToGemini(
     } catch (proxyError) {
       lastProxyError = proxyError;
       if (attempt === 0 && !String(proxyError).includes('RATE_LIMITED')) {
-        // Only retry on rate limit, not on network errors
-        break;
+        // Corte de red / timeout transitorio: reintentar una vez antes de mostrar
+        // el mensaje de "problema de conexión" al cliente.
+        await sleep(1200);
+        continue;
       }
     }
   }
