@@ -3,7 +3,7 @@ import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const firebaseConfig = require('../firebase-applet-config.json');
 import ExcelJS from 'exceljs';
-import { sendEmail } from './_email.js';
+import { sendEmail, alertRecipient } from './_email.js';
 
 /** Format seconds into a human-readable string */
 function formatDuration(seconds) {
@@ -758,7 +758,7 @@ export default async function handler(req, res) {
     //    destinatario. Antes este endpoint hablaba con Resend por su cuenta con una sola clave y
     //    sin validar el dominio de destino: el cron de las 14:00 UTC mandaba a un dominio muerto
     //    y cada día se cobraba un rebote 550 en la reputación de la cuenta compartida.
-    const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'lidermarketingonline@espaciosimportados.com.co';
+    const ADMIN_EMAIL = alertRecipient();   // ALERT_EMAIL → ADMIN_EMAIL → fallback histórico
     let emailResult = { configured: !!process.env.RESEND_API_KEY, ok: false };
     try {
       const mailResult = await sendEmail({

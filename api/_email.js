@@ -27,6 +27,14 @@ const clean = (v) => String(v || '').trim().replace(/^["']|["']$/g, '');
 const MX_TTL = 10 * 60 * 1000;
 const mxCache = new Map();
 
+// Destinatario de alertas e informes.
+// Se separa de ADMIN_EMAIL a propósito: ADMIN_EMAIL es además la IDENTIDAD de login del panel
+// (/api/admin-auth compara contra ella), así que cambiar el buzón de entrega no debe obligar a
+// cambiar el usuario de acceso. Con ALERT_EMAIL se arregla la entrega con una sola variable nueva.
+export function alertRecipient() {
+  return clean(process.env.ALERT_EMAIL) || clean(process.env.ADMIN_EMAIL) || 'lidermarketingonline@espaciosimportados.com.co';
+}
+
 function withTimeout(promise, ms) {
   return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('dns_timeout'), { code: 'ETIMEOUT' })), ms))]);
 }
@@ -167,7 +175,7 @@ export async function sendEmail({ subject, html, to, attachments, timeoutMs = 80
       // Reply-To: sin esto, un cliente que responde a una alerta escribe a la dirección
       // técnica del remitente (alertas@cedexx.net) y el correo se pierde. Se apunta a la
       // bandeja real de ventas/administración.
-      const replyTo = clean(process.env.RESEND_REPLY_TO) || clean(process.env.ADMIN_EMAIL) || '';
+      const replyTo = clean(process.env.RESEND_REPLY_TO) || alertRecipient() || '';
       const payload = {
         from: s.from, to: recipients, subject, html,
         ...(attachments ? { attachments } : {}),

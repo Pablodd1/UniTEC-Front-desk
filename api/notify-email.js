@@ -1,4 +1,4 @@
-import { sendEmail } from './_email.js';
+import { sendEmail, alertRecipient } from './_email.js';
 export default async function handler(req, res) {
   const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '')
     .split(',')
@@ -48,8 +48,7 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Missing subject or html parameter' });
   }
 
-  const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'lidermarketingonline@espaciosimportados.com.co';
-  const recipient = to || ADMIN_EMAIL;
+  const recipient = to || alertRecipient();   // ALERT_EMAIL → ADMIN_EMAIL → fallback histórico
 
   // Cadena de remitentes (RESEND_API_KEY → RESEND_API_KEY_ALT). Ver api/_email.js.
   const result = await sendEmail({ subject, html, to: [recipient] });

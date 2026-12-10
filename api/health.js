@@ -7,7 +7,7 @@
 // approaches the model limit, so staff can act before the bot degrades.
 
 import { createRequire } from 'module';
-import { sendEmail } from './_email.js';
+import { sendEmail, alertRecipient } from './_email.js';
 const require = createRequire(import.meta.url);
 const firebaseConfig = require('../firebase-applet-config.json');
 
@@ -112,7 +112,7 @@ async function fireAlert(severity, payload, meta) {
   // Email (Resend) — vía el remitente compartido, que valida el dominio del destinatario antes
   // de enviar (un dominio sin MX rebota a las horas y castiga la reputación de la cuenta).
   if (needs.email()) {
-    const adminEmail = process.env.ADMIN_EMAIL || 'lidermarketingonline@espaciosimportados.com.co';
+    const adminEmail = alertRecipient();
     try {
       const r = await sendEmail({
         subject: `[${severity === 'critical' ? 'CRÍTICO' : 'ALERTA'}] Memoria del asistente UniTEC al ${pct}%`,

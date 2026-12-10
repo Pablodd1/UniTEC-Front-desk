@@ -1,4 +1,4 @@
-import { sendEmail as sendEmailShared } from './_email.js';
+import { sendEmail as sendEmailShared, alertRecipient } from './_email.js';
 // Unified escalation: fires Telegram + Email + WhatsApp + SMS simultaneously.
 // Called when a user requests a quote, budget, price, or asks to talk to staff.
 
@@ -114,7 +114,7 @@ function resendKey() {
 const RESEND_FROM = () => process.env.RESEND_FROM || 'UniTEC AI Desk <alertas@cedexx.net>';
 
 async function sendEmail(subject, html) {
-  const adminEmail = process.env.ADMIN_EMAIL || 'lidermarketingonline@espaciosimportados.com.co';
+  const adminEmail = alertRecipient();
   // Cadena de remitentes: si la clave primaria no puede enviar (clave restringida o dominio sin
   // verificar), se reintenta con RESEND_API_KEY_ALT en lugar de perder la alerta. Ver api/_email.js.
   const r = await sendEmailShared({ subject, html, to: [adminEmail] });

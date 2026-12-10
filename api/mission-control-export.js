@@ -9,7 +9,7 @@
 // No expone nombre, teléfono ni email de ningún cliente.
 
 import { createRequire } from 'module';
-import { sendEmail, recipientDeliverable } from './_email.js';
+import { sendEmail, recipientDeliverable, alertRecipient } from './_email.js';
 import { getFirestoreToken, listAllSessions, funnel, bogotaDayKey } from './_analytics-core.js';
 import { dispositionBreakdown } from './_disposition.js';
 import {
@@ -51,7 +51,7 @@ export default async function handler(req, res) {
   // al ADMIN_EMAIL y NO toca teléfonos ni al grupo de asesores.
   if (String(req.query?.selftest || '') === '1') {
     const apiKey = resendKey();
-    const adminEmail = process.env.ADMIN_EMAIL || 'lidermarketingonline@espaciosimportados.com.co';
+    const adminEmail = alertRecipient();
     const deliverability = await recipientDeliverable(adminEmail);
     const out = {
       ok: true,
