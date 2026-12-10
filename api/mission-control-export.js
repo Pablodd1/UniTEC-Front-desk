@@ -9,6 +9,7 @@
 // No expone nombre, teléfono ni email de ningún cliente.
 
 import { createRequire } from 'module';
+import { sendEmail, recipientDeliverable } from './_email.js';
 import { getFirestoreToken, listAllSessions, funnel, bogotaDayKey } from './_analytics-core.js';
 import { dispositionBreakdown } from './_disposition.js';
 import {
@@ -51,6 +52,7 @@ export default async function handler(req, res) {
   if (String(req.query?.selftest || '') === '1') {
     const apiKey = resendKey();
     const adminEmail = process.env.ADMIN_EMAIL || 'lidermarketingonline@espaciosimportados.com.co';
+    const deliverability = await recipientDeliverable(adminEmail);
     const out = {
       ok: true,
       telegramConfigured: !!(process.env.TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_CHAT_ID),
@@ -58,27 +60,31 @@ export default async function handler(req, res) {
       resendKeyLooksValid: /^re_[A-Za-z0-9_-]{16,}$/.test(apiKey),
       resendKeyLength: apiKey.length,
       adminEmail,
+      adminEmailDeliverable: deliverability,
+      fromConfigured: process.env.RESEND_FROM || process.env.RESEND_FROM_BRAND || '(default alertas@cedexx.net)',
+      replyToConfigured: process.env.RESEND_REPLY_TO || '(falls back to ADMIN_EMAIL)',
     };
     if (!apiKey) {
       out.ok = false;
       out.email = { ok: false, error: 'RESEND_API_KEY no configurada' };
       return res.status(200).json(out);
     }
+    if (!deliverability.ok) {
+      // No se envía: el dominio no resuelve y sólo produciría un rebote duro.
+      out.ok = false;
+      out.email = { ok: false, skipped: true, error: `ADMIN_EMAIL no es entregable (${deliverability.reason})` };
+      return res.status(200).json(out);
+    }
     try {
-      const r = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({
-          from: process.env.RESEND_FROM || 'UniTEC AI Desk <alertas@cedexx.net>',
-          to: [adminEmail],
-          subject: '[PRUEBA] Canal de email del monitor UniTEC',
-          html: '<p>Prueba del canal de email del monitor. Si recibes esto, el canal funciona.</p>',
-        }),
-        signal: AbortSignal.timeout(12000),
+      const sent = await sendEmail({
+        subject: '[PRUEBA] Canal de email del monitor UniTEC',
+        html: '<p>Prueba del canal de email del monitor. Si recibes esto, el canal funciona.</p>',
+        to: [adminEmail],
       });
-      const detail = await r.text().catch(() => '');
-      out.email = { ok: r.ok, status: r.status, detail: detail.slice(0, 300) };
-      out.ok = r.ok;
+      out.email = sent.success
+        ? { ok: true, via: sent.via, from: sent.from }
+        : { ok: false, error: sent.error, status: sent.status, dropped: sent.dropped };
+      out.ok = !!sent.success;
     } catch (err) {
       out.ok = false;
       out.email = { ok: false, error: String(err?.message || err) };

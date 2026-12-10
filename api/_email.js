@@ -12,8 +12,65 @@
 //
 // Remitente por clave: RESEND_FROM (primaria) y RESEND_FROM_ALT (alterna, cae a RESEND_FROM si falta).
 
+import { promises as dnsPromises } from 'node:dns';
+
 const DEFAULT_FROM = 'UniTEC AI Desk <alertas@cedexx.net>';
 const clean = (v) => String(v || '').trim().replace(/^["']|["']$/g, '');
+
+// ── Guarda de destinatario ────────────────────────────────────────────────────────────────
+// Por qué existe: el 9-10/dic el cron diario enviaba a admin@unitecdesign.com, un dominio sin
+// registros DNS (NXDOMAIN). Resend aceptaba el mensaje y el rebote 550 4.4.7 llegaba 12-24 h
+// después, así que el código "creía" que había entregado. Cada día sumaba un rebote duro a la
+// reputación de la cuenta compartida hasta llegar al 18 %.
+// Ahora el dominio del destinatario se resuelve ANTES de llamar a Resend: si no tiene MX (ni A),
+// no se envía, se devuelve `skipped` y el rebote nunca ocurre.
+const MX_TTL = 10 * 60 * 1000;
+const mxCache = new Map();
+
+function withTimeout(promise, ms) {
+  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('dns_timeout'), { code: 'ETIMEOUT' })), ms))]);
+}
+
+/** @returns {Promise<{ok:boolean, reason:string}>} ok=true sólo si el dominio puede recibir correo. */
+export async function recipientDeliverable(address) {
+  const email = clean(address);
+  const at = email.lastIndexOf('@');
+  if (at < 1) return { ok: false, reason: 'malformed' };
+  const domain = email.slice(at + 1).toLowerCase().replace(/\.$/, '');
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(domain)) {
+    return { ok: false, reason: 'malformed_domain' };
+  }
+  const cached = mxCache.get(domain);
+  if (cached && Date.now() - cached.at < MX_TTL) return cached;
+
+  let result;
+  if (domain === 'localhost') {
+    result = { ok: false, reason: 'localhost' };
+  } else {
+    try {
+      const mx = await withTimeout(dnsPromises.resolveMx(domain), 2500);
+      result = mx && mx.length ? { ok: true, reason: 'mx' } : { ok: false, reason: 'no_mx' };
+    } catch (e) {
+      const code = String(e?.code || '');
+      if (code === 'ENOTFOUND' || code === 'ENODATA' || code === 'NXDOMAIN' || code === 'ESERVFAIL' || code === 'no_mx') {
+        // Sin MX: algunos dominios reciben por registro A (RFC 5321 §5.1).
+        try {
+          const a = await withTimeout(dnsPromises.resolve4(domain), 2000);
+          result = a && a.length ? { ok: true, reason: 'a_record' } : { ok: false, reason: 'no_mx_no_a' };
+        } catch {
+          result = { ok: false, reason: 'dns_' + (code || 'nodata').toLowerCase() };
+        }
+      } else {
+        // Timeout / fallo del resolver: NO bloquear la alerta por un DNS lento.
+        result = { ok: true, reason: 'dns_failopen' };
+      }
+    }
+  }
+  result.at = Date.now();
+  mxCache.set(domain, result);
+  return result;
+}
+
 
 // Cuarentena por remitente: si un dominio responde "not verified" no se reintenta durante 30 min.
 // Sin esto, cada alerta pagaría ~300 ms de 403 antes de caer al remitente bueno. Vive en memoria
@@ -78,10 +135,29 @@ export function isSenderLevelFailure(status, message) {
  * @param {{subject:string, html:string, to:string|string[], timeoutMs?:number, fetchImpl?:Function}} opts
  * @returns {Promise<{success:boolean, data?:any, via?:string, from?:string, error?:string, status?:number, attempts:Array}>}
  */
-export async function sendEmail({ subject, html, to, timeoutMs = 8000, fetchImpl = globalThis.fetch }) {
+export async function sendEmail({ subject, html, to, attachments, timeoutMs = 8000, fetchImpl = globalThis.fetch }) {
   const senders = resendSenders();
-  const recipients = Array.isArray(to) ? to : [to];
-  if (!senders.length) return { success: false, error: 'No Resend API key found in env', attempts: [] };
+  const requested = (Array.isArray(to) ? to : [to]).map(clean).filter(Boolean);
+
+  // Guarda de destinatario: un dominio sin MX/A rebota 12-24 h después con código 550 y ensucia
+  // la reputación de la cuenta compartida. Se filtra ANTES de gastar la llamada a Resend.
+  const recipients = [];
+  const dropped = [];
+  for (const addr of requested) {
+    const verdict = await recipientDeliverable(addr);
+    if (verdict.ok) recipients.push(addr);
+    else {
+      dropped.push({ to: addr, reason: verdict.reason });
+      console.error(`[email] destinatario descartado (${verdict.reason}): ${addr}`);
+    }
+  }
+  if (!recipients.length) {
+    return {
+      success: false, skipped: true, error: 'recipient_unresolvable',
+      dropped, attempts: [], detail: 'Ningún destinatario tiene dominio con DNS válido; no se envió nada (evita un rebote duro).',
+    };
+  }
+  if (!senders.length) return { success: false, error: 'No Resend API key found in env', attempts: [], dropped };
 
   const attempts = [];
   const deadKeys = new Set();
@@ -92,7 +168,11 @@ export async function sendEmail({ subject, html, to, timeoutMs = 8000, fetchImpl
       // técnica del remitente (alertas@cedexx.net) y el correo se pierde. Se apunta a la
       // bandeja real de ventas/administración.
       const replyTo = clean(process.env.RESEND_REPLY_TO) || clean(process.env.ADMIN_EMAIL) || '';
-      const payload = { from: s.from, to: recipients, subject, html, ...(replyTo ? { reply_to: replyTo } : {}) };
+      const payload = {
+        from: s.from, to: recipients, subject, html,
+        ...(attachments ? { attachments } : {}),
+        ...(replyTo ? { reply_to: replyTo } : {}),
+      };
       const r = await fetchImpl('https://api.resend.com/emails', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s.key}` },
@@ -100,7 +180,7 @@ export async function sendEmail({ subject, html, to, timeoutMs = 8000, fetchImpl
         signal: AbortSignal.timeout(timeoutMs),
       });
       const body = await r.json().catch(() => ({}));
-      if (r.ok) return { success: true, data: body, via: s.via, from: s.from, attempts };
+      if (r.ok) return { success: true, data: body, via: s.via, from: s.from, attempts, ...(dropped.length ? { dropped } : {}) };
 
       const message = body?.message || body?.error || `HTTP ${r.status}`;
       attempts.push({ via: s.via, status: r.status, error: message, from: s.from });

@@ -3,6 +3,7 @@ import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const firebaseConfig = require('../firebase-applet-config.json');
 import ExcelJS from 'exceljs';
+import { sendEmail } from './_email.js';
 
 /** Format seconds into a human-readable string */
 function formatDuration(seconds) {
@@ -753,36 +754,30 @@ export default async function handler(req, res) {
       }
     }
 
-    // 8. Send email via Resend (if configured) with the Excel attached
-    const RESEND_API_KEY = process.env.RESEND_API_KEY;
+    // 8. Email vía el remitente compartido (_email.js): cadena de claves + Reply-To + guarda de
+    //    destinatario. Antes este endpoint hablaba con Resend por su cuenta con una sola clave y
+    //    sin validar el dominio de destino: el cron de las 14:00 UTC mandaba a un dominio muerto
+    //    y cada día se cobraba un rebote 550 en la reputación de la cuenta compartida.
     const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'lidermarketingonline@espaciosimportados.com.co';
-    let emailResult = { configured: !!RESEND_API_KEY, ok: false };
-    if (RESEND_API_KEY) {
-      try {
-        const emailBody = {
-          from: process.env.RESEND_FROM || 'UniTEC AI Desk <alertas@cedexx.net>',
-          to: [ADMIN_EMAIL],
-          subject: `Reporte ${isWeekly ? 'Semanal' : 'Diario'} Chatbot - ${dateLabel}`,
-          html: reportText.replace(/\n/g, '<br/>')
-        };
-        if (excelBuffer) {
-          emailBody.attachments = [{
-            filename: excelFilename,
-            content: excelBuffer.toString('base64')
-          }];
-        }
-        const emailRes = await fetch('https://api.resend.com/emails', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${RESEND_API_KEY}` },
-          body: JSON.stringify(emailBody)
-        });
-        emailResult.ok = emailRes.ok;
-        if (!emailRes.ok) emailResult.error = (await emailRes.text()).slice(0, 200);
-        else emailResult.to = ADMIN_EMAIL;
-      } catch (emailErr) {
-        console.error("Email send failed:", emailErr);
-        emailResult.error = String(emailErr).slice(0, 200);
-      }
+    let emailResult = { configured: !!process.env.RESEND_API_KEY, ok: false };
+    try {
+      const mailResult = await sendEmail({
+        subject: `Reporte ${isWeekly ? 'Semanal' : 'Diario'} Chatbot - ${dateLabel}`,
+        html: reportText.replace(/\n/g, '<br/>'),
+        to: [ADMIN_EMAIL],
+        attachments: excelBuffer ? [{ filename: excelFilename, content: excelBuffer.toString('base64') }] : undefined,
+      });
+      emailResult = {
+        configured: !!(process.env.RESEND_API_KEY || process.env.RESEND_API_KEY_ALT),
+        ok: !!mailResult.success,
+        ...(mailResult.success
+          ? { to: ADMIN_EMAIL, via: mailResult.via, from: mailResult.from }
+          : { error: mailResult.error, skipped: !!mailResult.skipped, dropped: mailResult.dropped, attempts: mailResult.attempts }),
+      };
+      if (!mailResult.success) console.error('[daily-analytics] email no entregado:', JSON.stringify(emailResult).slice(0, 400));
+    } catch (emailErr) {
+      console.error("Email send failed:", emailErr);
+      emailResult.error = String(emailErr).slice(0, 200);
     }
 
     // 9. Sella el día SÓLO si algo se entregó de verdad, y deja el resultado guardado.

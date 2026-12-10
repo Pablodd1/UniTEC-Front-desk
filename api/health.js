@@ -7,6 +7,7 @@
 // approaches the model limit, so staff can act before the bot degrades.
 
 import { createRequire } from 'module';
+import { sendEmail } from './_email.js';
 const require = createRequire(import.meta.url);
 const firebaseConfig = require('../firebase-applet-config.json');
 
@@ -108,23 +109,18 @@ async function fireAlert(severity, payload, meta) {
     }
   }
 
-  // Email (Resend)
+  // Email (Resend) — vía el remitente compartido, que valida el dominio del destinatario antes
+  // de enviar (un dominio sin MX rebota a las horas y castiga la reputación de la cuenta).
   if (needs.email()) {
-    const apiKey = process.env.RESEND_API_KEY || process.env.RESEND_KEY || process.env.VITE_RESEND_API_KEY;
     const adminEmail = process.env.ADMIN_EMAIL || 'lidermarketingonline@espaciosimportados.com.co';
     try {
-      const r = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({
-          from: process.env.RESEND_FROM || 'UniTEC AI Desk <alertas@cedexx.net>',
-          to: [adminEmail],
-          subject: `[${severity === 'critical' ? 'CRÍTICO' : 'ALERTA'}] Memoria del asistente UniTEC al ${pct}%`,
-          html: `<h2>🧠 Memoria del asistente UniTEC — ${severity === 'critical' ? 'CRÍTICO' : 'ALERTA'}</h2><p>El contexto de la conversación está al <b>${pct}%</b> de la memoria del modelo.</p><p>Tokens: <b>${payload.contextTokens.toLocaleString('es-CO')}</b></p><p>Mensajes: <b>${payload.conversationMsgs}</b></p><p>Marca: ${meta.brand || 'desconocida'}</p><p>Hora: ${new Date().toISOString()}</p>`,
-        }),
-        signal: AbortSignal.timeout(8000),
+      const r = await sendEmail({
+        subject: `[${severity === 'critical' ? 'CRÍTICO' : 'ALERTA'}] Memoria del asistente UniTEC al ${pct}%`,
+        html: `<h2>🧠 Memoria del asistente UniTEC — ${severity === 'critical' ? 'CRÍTICO' : 'ALERTA'}</h2><p>El contexto de la conversación está al <b>${pct}%</b> de la memoria del modelo.</p><p>Tokens: <b>${payload.contextTokens.toLocaleString('es-CO')}</b></p><p>Mensajes: <b>${payload.conversationMsgs}</b></p><p>Marca: ${meta.brand || 'desconocida'}</p><p>Hora: ${new Date().toISOString()}</p>`,
+        to: [adminEmail],
       });
-      results.email = r.ok;
+      results.email = !!r.success;
+      if (!r.success) results.emailDetail = r.skipped ? { skipped: true, error: r.error, dropped: r.dropped } : { error: r.error, status: r.status };
     } catch { results.email = false; }
   }
 
