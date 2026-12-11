@@ -137,6 +137,22 @@ function fv(fields, key) {
   return v.stringValue || v.integerValue || '';
 }
 
+// ── Rollup de salud del puente: lo lee el monitor /api/nexus-bridge-check ────────
+async function rollupNexusHealth(outcome) {
+  try {
+    await setDoc('config/main', {
+      nexusHealth: {
+        at: new Date().toISOString(),
+        ok: Boolean(outcome?.ok),
+        mode: String(outcome?.mode || ''),
+        error: String(outcome?.error || outcome?.skipped || '').slice(0, 120),
+      },
+    }, ['nexusHealth']);
+  } catch (e) {
+    console.warn('[nexus] health rollup failed:', e?.message || e);
+  }
+}
+
 // ── Núcleo compartido (handler + notify-escalation) ───────────────────────────────
 export async function writeNexusContact(input = {}) {
   const {
@@ -280,9 +296,13 @@ export async function writeNexusContact(input = {}) {
         .catch((e) => console.warn('[nexus] session stamp failed:', e?.message || e));
     }
 
-    return { configured: true, ok: true, nexusId: leadId, mode, taskId, at };
+    const outcome = { configured: true, ok: true, nexusId: leadId, mode, taskId, at };
+    await rollupNexusHealth(outcome);
+    return outcome;
   } catch (e) {
-    return { configured: true, ok: false, error: String(e?.message || e).slice(0, 200) };
+    const outcome = { configured: true, ok: false, error: String(e?.message || e).slice(0, 200) };
+    await rollupNexusHealth(outcome);
+    return outcome;
   }
 }
 

@@ -48,8 +48,12 @@
       "schedule": "*/5 * * * *"
     },
     {
-      "path": "/api/chatbot-watch",
-      "schedule": "0 */2 * * *"
+     "path": "/api/chatbot-watch",
+     "schedule": "0 */2 * * *"
+    },
+    {
+     "path": "/api/nexus-bridge-check",
+     "schedule": "*/10 * * * *"
     },
     {
       "path": "/api/ga-visits",
