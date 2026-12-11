@@ -57,12 +57,16 @@ export function catalogReply(message) {
 // LOCATION FAQ — "tienen atencion en miami" — paged a human. FAQ nouns (atención, contacto,
 // teléfono, whatsapp) are NOT a request for a person: the bot answers them (the client's own
 // location macro). Only an explicit request for a human / a formal quote escalates now.
+// 2026-12-11 (requisito cliente): 'gerente'/'gerencia'/'director comercial' entran como
+// ruta de ATENCIÓN PRIORITARIA (nivel 1): una solicitud de gerencia con palabra de
+// cotización se tipifica como humano (staff gana sobre quote), nunca como cotización sola.
 // KEEP IN SYNC: components/ChatTab.tsx `staffKeywords` (same list, same order).
 const STAFF_WORDS = ['asesor', 'humano', 'human', 'agente', 'agent', 'staff', 'llamar',
   'call me', 'speak to someone', 'talk to someone', 'hablar con alguien', 'hablar con una persona',
   'persona real', 'ejecutivo', 'vendedor', 'representante', 'comunicame', 'comunícame',
   'me contacte', 'me contacten', 'que me llame', 'que me llames',
-  'urgente', 'urgencia', 'emergencia'];
+  'urgente', 'urgencia', 'emergencia', 'gerente', 'gerencia', 'gerente comercial',
+  'gerencia comercial', 'director comercial'];
 const QUOTE_WORDS = ['cotiz', 'presupuesto', 'quote', 'budget'];
 
 export function detectEscalation(message) {

@@ -210,8 +210,8 @@ async function sendTwilioWhatsApp(phone, text) {
 
 // --- Templates ---
 function buildTelegramMessage(d) {
-  const icon = d.type === 'quote' ? '💰' : d.type === 'staff' ? '🧑‍💼' : d.type === 'sla' ? '⏰' : d.type === 'abandon' ? '🚪' : d.type === 'contact' ? '📞' : d.type === 'task' ? '📋' : d.type === 'disposition' ? '📅' : '🚨';
-  const typeLabel = d.type === 'quote' ? 'COTIZACIÓN' : d.type === 'staff' ? 'ASESOR HUMANO' : d.type === 'sla' ? 'SIN RESPUESTA — SLA' : d.type === 'abandon' ? 'CLIENTE ABANDONÓ' : d.type === 'contact' ? 'DATOS DE CONTACTO' : d.type === 'task' ? 'TAREA VENCIDA' : d.type === 'disposition' ? 'SEGUIMIENTO VENCIDO' : 'ESCALAMIENTO';
+  const icon = d.subtype === 'gerencia' ? '💼' : d.type === 'quote' ? '💰' : d.type === 'staff' ? '🧑💼' : d.type === 'sla' ? '⏰' : d.type === 'abandon' ? '🚪' : d.type === 'contact' ? '📞' : d.type === 'task' ? '📋' : d.type === 'disposition' ? '📅' : '🚨';
+  const typeLabel = d.subtype === 'gerencia' ? 'SOLICITUD GERENCIA COMERCIAL' : d.type === 'quote' ? 'COTIZACIÓN' : d.type === 'staff' ? 'ASESOR HUMANO' : d.type === 'sla' ? 'SIN RESPUESTA — SLA' : d.type === 'abandon' ? 'CLIENTE ABANDONÓ' : d.type === 'contact' ? 'DATOS DE CONTACTO' : d.type === 'task' ? 'TAREA VENCIDA' : d.type === 'disposition' ? 'SEGUIMIENTO VENCIDO' : 'ESCALAMIENTO';
   const nn = (v) => (v && String(v).trim() ? String(v).trim() : 'no indicado');
 
   // DETALLE COMPLETO SIEMPRE: el cliente pidió que la alerta llegue con todos los datos, no con
@@ -254,7 +254,7 @@ function buildTelegramMessage(d) {
 
 function buildEmailHtml(d) {
   const color = d.priority === 'urgent' ? '#dc2626' : d.priority === 'high' ? '#ea580c' : '#ca8a04';
-  const title = d.type === 'quote' ? '💰 Solicitud de cotización' : d.type === 'staff' ? '🧑‍💼 Cliente pidió un asesor' : d.type === 'sla' ? '⏰ Cliente esperando — sin respuesta' : d.type === 'abandon' ? '🚪 Cliente abandonó la conversación' : d.type === 'contact' ? '📞 Datos de contacto capturados' : d.type === 'disposition' ? '📅 Tarea de seguimiento vencida — fecha límite' : '🚨 Escalamiento';
+  const title = d.subtype === 'gerencia' ? '💼 SOLICITUD GERENCIA COMERCIAL' : d.type === 'quote' ? '💰 Solicitud de cotización' : d.type === 'staff' ? '🧑‍💼 Cliente pidió un asesor' : d.type === 'sla' ? '⏰ Cliente esperando — sin respuesta' : d.type === 'abandon' ? '🚪 Cliente abandonó la conversación' : d.type === 'contact' ? '📞 Datos de contacto capturados' : d.type === 'disposition' ? '📅 Tarea de seguimiento vencida — fecha límite' : '🚨 Escalamiento';
   return `<!DOCTYPE html><html><head><style>
   body{font-family:Arial,sans-serif;line-height:1.6;color:#333}
   .container{max-width:600px;margin:0 auto;padding:20px}
@@ -285,7 +285,7 @@ function buildEmailHtml(d) {
 }
 
 function buildWhatsAppText(d) {
-  const prefix = d.type === 'quote' ? '💰 COTIZACION' : d.type === 'staff' ? '🧑‍💼 PIDIO ASESOR' : d.type === 'sla' ? '⏰ SIN RESPUESTA' : d.type === 'abandon' ? '🚪 ABANDONO' : d.type === 'contact' ? '📞 CONTACTO' : d.type === 'task' ? '📋 TAREA VENCIDA' : '🔔 ALERTA';
+  const prefix = d.subtype === 'gerencia' ? '💼 GERENCIA COMERCIAL' : d.type === 'quote' ? '💰 COTIZACION' : d.type === 'staff' ? '🧑‍💼 PIDIO ASESOR' : d.type === 'sla' ? '⏰ SIN RESPUESTA' : d.type === 'abandon' ? '🚪 ABANDONO' : d.type === 'contact' ? '📞 CONTACTO' : d.type === 'task' ? '📋 TAREA VENCIDA' : '🔔 ALERTA';
   const lastUser = Array.isArray(d.transcript)
     ? [...d.transcript].reverse().find((t) => t?.role === 'user')?.text
     : '';
@@ -355,6 +355,7 @@ async function recordEscalation(d, results, anySuccess) {
     auditId = await addDoc('escalations', {
       sessionId: d.sessionId || '',
       type: d.type || 'custom',
+      subtype: d.subtype || '',
       priority: d.priority || 'high',
       customerName: d.customerName || '',
       customerPhone: d.customerPhone || '',
@@ -450,6 +451,7 @@ export default async function handler(req, res) {
 
   const {
     type,          // 'quote' | 'staff' | 'custom'
+    subtype,       // sub-clasificación comercial: 'gerencia' → "SOLICITUD GERENCIA COMERCIAL"
     priority,      // 'low' | 'medium' | 'high' | 'urgent'
     customerName,
     customerPhone,
@@ -472,7 +474,7 @@ export default async function handler(req, res) {
   }
 
   const d = {
-    type, priority: priority || 'high',
+    type, subtype, priority: priority || 'high',
     customerName, customerPhone, customerEmail,
     message, brand, sessionId,
     pageUrl, waitingSince, product, slaStage,
@@ -534,7 +536,7 @@ export default async function handler(req, res) {
   const [telegramR, emailR, smsR] = await Promise.allSettled([
     sendTelegram(buildTelegramMessage(d)),
     sendEmail(
-      `ALERTFROMCHATBOT — [${d.priority.toUpperCase()}] ${d.type === 'quote' ? 'Solicitud de cotización' : d.type === 'staff' ? 'Cliente pidió un asesor' : d.type === 'sla' ? 'CLIENTE SIN RESPUESTA (SLA)' : d.type === 'abandon' ? 'CLIENTE ABANDONÓ LA CONVERSACIÓN' : d.type === 'contact' ? 'DATOS DE CONTACTO CAPTURADOS' : d.type === 'task' ? 'TAREA VENCIDA (FECHA LÍMITE)' : d.type === 'disposition' ? 'TAREA DE SEGUIMIENTO VENCIDA (FECHA LÍMITE)' : 'Escalamiento'} — ${customerName || 'Cliente'}`,
+      `ALERTFROMCHATBOT — [${d.priority.toUpperCase()}] ${d.subtype === 'gerencia' ? 'SOLICITUD GERENCIA COMERCIAL' : d.type === 'quote' ? 'Solicitud de cotización' : d.type === 'staff' ? 'Cliente pidió un asesor' : d.type === 'sla' ? 'CLIENTE SIN RESPUESTA (SLA)' : d.type === 'abandon' ? 'CLIENTE ABANDONÓ LA CONVERSACIÓN' : d.type === 'contact' ? 'DATOS DE CONTACTO CAPTURADOS' : d.type === 'task' ? 'TAREA VENCIDA (FECHA LÍMITE)' : d.type === 'disposition' ? 'TAREA DE SEGUIMIENTO VENCIDA (FECHA LÍMITE)' : 'Escalamiento'} — ${customerName || 'Cliente'}`,
       buildEmailHtml(d)
     ),
     // UN SOLO RAÍL DE TELÉFONO: Twilio SMS. Sin Sent.dm no hay primario muerto que esconda el fallo.

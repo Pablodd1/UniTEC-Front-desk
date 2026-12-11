@@ -5,8 +5,7 @@ import {
   InterventionRequest, 
   getInterventionRequests, 
   subscribeToInterventions,
-  acceptIntervention,
-  updateSessionStatus
+  acceptIntervention
 } from '../services/conversationService';
 import { sendTwilioCall } from '../services/twilioService';
 import { notifyInterventionAccepted } from '../services/notificationService';
@@ -43,8 +42,10 @@ const StaffIntervention: React.FC<StaffInterventionProps> = ({ sessions, onCallC
     setIsTakingOver(true);
     try {
       await acceptIntervention(intervention.id, 'staff_001');
-      // El bot debe callarse y la conversación debe quedar abierta para el asesor.
-      try { await updateSessionStatus(intervention.sessionId, 'human_assigned', 'staff_001'); } catch { /* no bloquea */ }
+      // ── 2026-12-11 (requisito cliente): aceptar YA NO marca la sesión human_assigned ──
+      // La oportunidad permanece pendiente (human_requested) y la escalera SLA sigue viva
+      // hasta que el asesor registre la atención REAL: su primer mensaje (StaffReply /
+      // ConversationMonitor) es lo único que cambia el estatus.
       await notifyInterventionAccepted(intervention.sessionId, 'Staff Member');
       
       // Update the intervention status locally

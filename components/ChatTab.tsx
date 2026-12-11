@@ -57,6 +57,28 @@ const looksLikeIntent = (t: string): boolean => {
 };
 // Devuelve el nombre SOLO si viene de una frase explícita ("me llamo Ana") y no es un
 // producto, una profesión ni una necesidad.
+// Ciudad capturable de forma segura: lista cerrada (sin regex abierto sobre texto libre).
+// Solo se persiste cuando la IA pidió el contacto (ver sendMessageInner/pendingPhoneRequest).
+const KNOWN_CITIES: Record<string, string> = {
+  bogotá: 'Bogotá', bogota: 'Bogotá',
+  medellín: 'Medellín', medellin: 'Medellín',
+  cali: 'Cali', barranquilla: 'Barranquilla', cartagena: 'Cartagena',
+  cúcuta: 'Cúcuta', cucuta: 'Cúcuta', bucaramanga: 'Bucaramanga',
+  pereira: 'Pereira', manizales: 'Manizales', ibagué: 'Ibagué', ibague: 'Ibagué',
+  villavicencio: 'Villavicencio', pasto: 'Pasto', montería: 'Montería', monteria: 'Montería',
+  neiva: 'Neiva', 'santa marta': 'Santa Marta', valledupar: 'Valledupar', armenia: 'Armenia',
+  sincelejo: 'Sincelejo', popayán: 'Popayán', popayan: 'Popayán', tunja: 'Tunja',
+  riohacha: 'Riohacha', florencia: 'Florencia', yopal: 'Yopal', miami: 'Miami',
+  orlando: 'Orlando', 'nueva york': 'Nueva York', guadalajara: 'Guadalajara',
+};
+const extractCity = (t: string): string | null => {
+  const low = String(t || '').toLowerCase();
+  for (const key of Object.keys(KNOWN_CITIES)) {
+    if (low.includes(key)) return KNOWN_CITIES[key];
+  }
+  return null;
+};
+
 const explicitName = (t: string): string => {
   const s = String(t || '').trim();
   const m = s.match(NAME_PATTERN);
@@ -278,6 +300,10 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
   // pide una cotización (antes se pedían nombre + teléfono + perfil antes de dejarlo
   // escribir, y la mayoría se iba sin preguntar nada).
   const pendingPhoneRequest = useRef(false);
+  // ¿La IA acababa de pedir el contacto (WhatsApp/nombre/ciudad)? Solo entonces la próxima
+  // respuesta del cliente se interpreta como esa captura. Sin esta guarda, un mensaje
+  // cualquiera se "masticaba" como respuesta a una pregunta de teléfono que nadie hizo.
+  const phoneAskedByBotRef = useRef(false);
   const phoneAlreadyAsked = useRef(false);
   const sendingRef = useRef(false); // sync re-entrancy guard (isLoading state lags one render)
 
@@ -562,26 +588,33 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
   // cliente pide explícitamente una cotización formal o hablar con una persona, UNA vez
   // por conversación (antes: cada mensaje con "precio/whatsapp/…" disparaba Telegram +
   // Email + WhatsApp + SMS, dos veces — esa era la duplicación que veía el equipo).
-  const checkAndTriggerWhatsAppAlert = async (textText: string) => {
-    if (staffAlertSentRef.current) return;
+  const checkAndTriggerWhatsAppAlert = async (
+    textText: string
+  ): Promise<{ fired: boolean; confirmed: boolean; type?: 'quote' | 'staff'; gerencia?: boolean }> => {
+    if (staffAlertSentRef.current) return { fired: false, confirmed: false };
     const lowercaseText = textText.toLowerCase();
     // mantiene la MISMA política que api/turn-text.js detectEscalation() — sincronizarlas
     // 2026-10-15: fuera los sustantivos de FAQ (atencion/atención/contacto/telefono/whatsapp):
     // una pregunta de UBICACIÓN se responde (macro del training), no se escala a un humano.
     // El botón "Contactar Ventas" sigue escalando por 'representante'/'comunicame'.
+    // 2026-12-11 (cliente): 'gerente/gerencia' entra como RUTA DE MAYOR PRIORIDAD.
     const formalQuoteKeywords = ['cotiz', 'presupuesto', 'budget', 'quote'];
-    const staffKeywords = ['asesor', 'humano', 'human', 'agente', 'agent', 'staff', 'llamar', 'call me', 'speak to someone', 'talk to someone', 'hablar con alguien', 'hablar con una persona', 'persona real', 'ejecutivo', 'vendedor', 'representante', 'comunicame', 'comunícame', 'me contacte', 'me contacten', 'que me llame', 'que me llames', 'urgente', 'urgencia', 'emergencia'];
+    const staffKeywords = ['asesor', 'humano', 'human', 'agente', 'agent', 'staff', 'llamar', 'call me', 'speak to someone', 'talk to someone', 'hablar con alguien', 'hablar con una persona', 'persona real', 'ejecutivo', 'vendedor', 'representante', 'comunicame', 'comunícame', 'me contacte', 'me contacten', 'que me llame', 'que me llames', 'urgente', 'urgencia', 'emergencia', 'gerente', 'gerencia', 'gerente comercial', 'gerencia comercial', 'director comercial'];
+    const gerenciaKeywords = ['gerente', 'gerencia', 'director comercial', 'responsable comercial'];
 
     const isQuote = formalQuoteKeywords.some(kw => lowercaseText.includes(kw));
     const isStaff = staffKeywords.some(kw => lowercaseText.includes(kw));
-    if (!isQuote && !isStaff) return;
+    if (!isQuote && !isStaff) return { fired: false, confirmed: false };
     staffAlertSentRef.current = true;
 
-    const escalationType = isQuote ? 'quote' : 'staff';
+    // Priorización comercial (cliente): hablar con un humano (y en especial gerencia)
+    // gana sobre la cotización. Una sola ruta de atención.
+    const isGerencia = gerenciaKeywords.some(kw => lowercaseText.includes(kw));
+    const escalationType: 'quote' | 'staff' = isStaff ? 'staff' : 'quote';
     const waitingSince = new Date().toISOString();
     escalationAtRef.current = waitingSince;
 
-    console.log(`[Escalation] ${escalationType} intent detected. Firing Telegram + Email + WhatsApp + SMS (once per conversation).`);
+    console.log(`[Escalation] ${escalationType}${isGerencia ? '/gerencia' : ''} intent detected. Firing Telegram + Email + WhatsApp + SMS (once per conversation).`);
 
     // Contexto para el equipo: los últimos turnos, no sólo la última línea (queja del cliente:
     // "no se notifica con suficiente información de la interacción").
@@ -589,19 +622,33 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
 
     // Fire unified escalation (all 4 channels server-side). El Twilio heredado se quitó:
     // duplicaba el aviso de WhatsApp con el mismo contenido.
-    triggerEscalation({
-      type: escalationType as 'quote' | 'staff',
-      priority: 'high',
-      customerName: extractedPii?.name || 'Cliente',
-      customerPhone: extractedPii?.phone || '',
-      customerEmail: extractedPii?.email || '',
-      message: textText,
-      brand: brandId || 'unitec',
-      sessionId: conversationId || '',
-      transcript,
-      pageUrl: typeof window !== 'undefined' ? window.location.href : '',
-      waitingSince,
-    }).catch(console.error);
+    // ── Verificación real de entrega (cliente): el bot solo dice "ya avisé" si el
+    // servidor confirmó al menos un raíl. El resultado alimenta la confirmación que
+    // sendMessageInner agrega DENTRO de la respuesta de la IA.
+    let confirmed = false;
+    try {
+      const escRes = await triggerEscalation({
+        type: escalationType,
+        priority: 'high',
+        customerName: extractedPii?.name || 'Cliente',
+        customerPhone: extractedPii?.phone || '',
+        customerEmail: extractedPii?.email || '',
+        message: textText,
+        brand: brandId || 'unitec',
+        sessionId: conversationId || '',
+        transcript,
+        pageUrl: typeof window !== 'undefined' ? window.location.href : '',
+        waitingSince,
+        subtype: isGerencia ? 'gerencia' : undefined,
+      });
+      const results: any = (escRes && (escRes as any).results) || {};
+      const rails = Object.values(results).filter(
+        (r: any) => r && typeof r === 'object' && r.success === true
+      );
+      confirmed = Boolean(escRes?.success) || rails.length > 0;
+    } catch (e) {
+      console.error('Escalation failed:', e);
+    }
 
     // La sesión DEBE quedar como "asesor solicitado": hasta ahora el escalamiento automático
     // disparaba los avisos pero nunca marcaba el estado (sólo lo hacía el botón manual), así que
@@ -609,40 +656,25 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
     if (conversationId) {
       requestIntervention(
         conversationId,
-        escalationType === 'quote' ? 'Solicitud de cotización (automática)' : 'Cliente pidió un asesor (automático)',
+        isGerencia
+          ? 'SOLICITUD GERENCIA COMERCIAL (automática)'
+          : escalationType === 'quote' ? 'Solicitud de cotización (automática)' : 'Cliente pidió un asesor (automático)',
         'high'
       ).catch((e) => console.warn('requestIntervention from escalation failed:', e));
     }
 
-    // Acompañamiento durante la espera (política 2026-10-15): el cliente sabe que ya se avisó
-    // al equipo Y que el bot sigue disponible para cualquier otra consulta mientras espera.
-    // UNA vez por conversación (antes esto vivía en showEscalationAutoReply, que no tenía llamadores).
-    const isEn = language === 'en';
-    const waLink = companyWa;
-    setMessages((prev) => [...prev, {
-      id: `escalation-ack-${Date.now()}`,
-      role: 'model',
-      text: isEn
-        ? `✅ I've let our team know — an advisor will write to you right here shortly.\nMeanwhile I'm still here for you 🙂 feel free to ask me about products, prices or measurements and I'll help you right away.\nUrgent? WhatsApp: ${waLink} · More info: ${companySite}`
-        : `✅ Ya avisé a un asesor del equipo: te escribirá por aquí en breve.\nMientras tanto yo sigo contigo 🙂 puedes seguir preguntándome por productos, precios o medidas y te ayudo de una vez.\nSi es urgente, WhatsApp: ${waLink} · Más información: ${companySite}`,
-      timestamp: new Date(),
-    }]);
-
-    // Contacto a demanda (EN VIVO): antes solo lo pedía showEscalationAutoReply, que no tenía
-    // llamadores — por eso la alerta llegaba sin nombre ni teléfono ("no hay usuario"). Se pide UNA
-    // vez, al momento de la cotización; la respuesta la captura el bloque pendingPhoneRequest.
+    // ── Una sola respuesta por solicitud (Novedades 2026-12-11) ─────────────────────
+    // Las burbujas fijas de "ya avisé" y "dame tu WhatsApp" se ELIMINAN: pintaban DOS
+    // mensajes encima de la respuesta de la IA y ejecutaban protocolos en paralelo.
+    // La IA responde UNA vez (pautas + training); la confirmación de notificación se
+    // agrega DENTRO de esa burbuja y solo con entrega confirmada (sendMessageInner).
+    // La bandera de captura se conserva para persistir el WhatsApp que el cliente dé.
     if (isQuote && !extractedPii?.phone && !phoneAlreadyAsked.current) {
       phoneAlreadyAsked.current = true;
       pendingPhoneRequest.current = true;
-      setMessages((prev) => [...prev, {
-        id: `phone-ask-${Date.now()}`,
-        role: 'model',
-        text: isEn
-          ? 'To send you the exact quote, may I have your WhatsApp number? (or type "later")'
-          : 'Para enviarte la cotización exacta, ¿me compartes tu número de WhatsApp? (o escribe "después")',
-        timestamp: new Date(),
-      }]);
     }
+
+    return { fired: true, confirmed, type: escalationType, gerencia: isGerencia };
   };
 
   // Show auto-reply to user after escalation — keeps them engaged while staff responds
@@ -729,40 +761,53 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
     setMessages(prev => [...prev, userMsg]);
     setInputText('');
 
-    // ── Contacto a demanda: si le pedimos el WhatsApp, este mensaje es su respuesta ──
+    // ── Contacto a demanda: si la IA pidió el contacto, este mensaje es su respuesta ──
     if (pendingPhoneRequest.current) {
       pendingPhoneRequest.current = false;
-      const skip = /^(no|despu[eé]s|luego|saltar|skip|n|no gracias)$/i.test(text.trim());
-      const phoneMatch = text.match(/(\+?\d[\d\s\-().]{6,})/);
-      if (!skip && phoneMatch) {
-        const phone = phoneMatch[1].trim();
-        setExtractedPii(prev => {
-          const merged = { ...(prev || {}), phone } as typeof prev;
+      // Solo se consume si la IA acababa de pedir el contacto. Sin esta guarda, un mensaje
+      // cualquiera se "masticaba" como respuesta a una pregunta de teléfono que nadie hizo.
+      if (phoneAskedByBotRef.current) {
+        const skip = /^(no|despu[eé]s|luego|saltar|skip|n|no gracias)$/i.test(text.trim());
+        const phoneMatch = text.match(/(\+?\d[\d\s\-().]{6,})/);
+        // Captura única de datos (cliente): nombre + WhatsApp + ciudad, una sola vez,
+        // reutilizando lo que el cliente ya haya dado (merged, sin pisar lo existente).
+        const city = extractCity(text);
+        const namePart = !extractedPii?.name ? explicitName(text) : '';
+        if (!skip && (phoneMatch || city || namePart)) {
+          const merged: any = { ...(extractedPii || {}) };
+          if (phoneMatch && !merged.phone) merged.phone = phoneMatch[1].trim();
+          if (city && !merged.city) merged.city = city;
+          if (namePart && !merged.name) merged.name = namePart.charAt(0).toUpperCase() + namePart.slice(1);
+          setExtractedPii(merged);
           if (conversationId) extractCustomerData(conversationId, merged).catch(console.warn);
-          return merged;
-        });
-        const ack = language === 'en'
-          ? 'Got it! An advisor will contact you on WhatsApp with your quote. Anything else I can check for you?'
-          : '¡Listo! Un asesor te contacta por WhatsApp con tu cotización. ¿Algo más que quieras consultar?';
-        setMessages(prev => [...prev, { id: Date.now().toString(), role: 'model', text: ack, timestamp: new Date(), skipFirestore: true }]);
-        recordOnboardingTurn(conversationId, text, ack, 'phone', brandId).catch(() => {});
-        // La alerta original salió sin teléfono: el equipo recibe los datos en cuanto el cliente los da
-        // (es exactamente el "no había usuario" del aviso que abrió este trabajo).
-        if (staffAlertSentRef.current) {
-          triggerEscalation({
-            type: 'contact',
-            priority: 'medium',
-            customerName: extractedPii?.name || '',
-            customerPhone: phone,
-            customerEmail: extractedPii?.email || '',
-            message: `El cliente compartió su WhatsApp: ${phone}`,
-            brand: brandId || 'unitec',
-            sessionId: conversationId || '',
-            transcript: messages.slice(-4).map((m) => ({ role: m.role, text: m.text })),
-          }).catch(console.error);
+          // Acuse SIN prometer contacto humano (cliente: nunca afirmar una gestión no
+          // confirmada): solo se confirma el guardado del dato.
+          const ack = language === 'en'
+            ? phoneMatch ? "Got it! Your WhatsApp is saved — we'll send your quote there. Anything else I can check?"
+              : 'Thanks for the info! Anything else I can check for you?'
+            : phoneMatch ? '¡Listo! Guardé tu WhatsApp para la cotización. ¿Algo más que quieras consultar?'
+              : '¡Gracias por la información! ¿Algo más que quieras consultar?';
+          setMessages(prev => [...prev, { id: Date.now().toString(), role: 'model', text: ack, timestamp: new Date(), skipFirestore: true }]);
+          recordOnboardingTurn(conversationId, text, ack, 'phone', brandId).catch(() => {});
+          // La alerta original salió sin teléfono: el equipo recibe los datos en cuanto el cliente los da
+          // (es exactamente el "no había usuario" del aviso que abrió este trabajo).
+          if (phoneMatch && staffAlertSentRef.current) {
+            triggerEscalation({
+              type: 'contact',
+              priority: 'medium',
+              customerName: merged.name || '',
+              customerPhone: merged.phone || '',
+              customerEmail: merged.email || '',
+              message: `El cliente compartió su WhatsApp: ${merged.phone}${merged.city ? ` · Ciudad: ${merged.city}` : ''}`,
+              brand: brandId || 'unitec',
+              sessionId: conversationId || '',
+              transcript: messages.slice(-4).map((m) => ({ role: m.role, text: m.text })),
+            }).catch(console.error);
+          }
+          return;
         }
-        return;
       }
+      phoneAskedByBotRef.current = false;
       // dijo "después" o no parece un número: se ignora y el flujo sigue normal
     }
 
@@ -802,7 +847,7 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
             role: 'user',
             text: userMsg.text,
           });
-          checkAndTriggerWhatsAppAlert(text);
+          checkAndTriggerWhatsAppAlert(text).catch(() => {});
 
           // ── Identidad durante el takeover ─────────────────────────────────────
           // Esta rama antes devolvía ANTES de extraer nada: la clienta escribió su nombre y su
@@ -938,10 +983,11 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
     }, 30000);
 
     try {
-      checkAndTriggerWhatsAppAlert(text);
-
       // Una sola respuesta al cliente. La alerta al equipo sigue, pero no se
-      // agrega una segunda burbuja encima de la respuesta de la IA.
+      // agrega una segunda burbuja encima de la respuesta de la IA: la promesa de
+      // escalamiento se resuelve al final del stream y, si la entrega fue confirmada,
+      // se agrega UNA línea de confirmación DENTRO de la misma burbuja.
+      const escPromise = checkAndTriggerWhatsAppAlert(text);
       const history = messages.slice(1).map(m => ({
         role: m.role as 'user' | 'model',
         parts: [{ text: m.text }]
@@ -1023,6 +1069,25 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
       if (!fullText.trim()) {
         setMessages(prev => prev.filter(m => m.id !== botMsgId));
         return;
+      }
+
+      // ── Confirmación de notificación VERIFICADA (Novedades 2026-12-11) ─────────────
+      // "Ya avisé a un asesor" solo se agrega si /api/notify-escalation confirmó al menos
+      // un raíl, y DENTRO de la misma burbuja de la IA (una sola respuesta por solicitud).
+      // Si la IA ya lo dijo por su cuenta, no se duplica. También se marca si la IA pidió
+      // el contacto, para que la captura de datos solo consuma respuestas reales a esa pregunta.
+      try {
+        const escResult = await escPromise;
+        if (escResult?.fired && escResult?.confirmed && !/avis[eé]|notific|te contactar/i.test(fullText)) {
+          const ackLine = language === 'en'
+            ? "\n\n✅ I've let our team know — an advisor will contact you right here shortly."
+            : '\n\n✅ Ya avisé a un asesor del equipo: te contactará por aquí en breve.';
+          fullText += ackLine;
+          setMessages(prev => prev.map(msg => (msg.id === botMsgId ? { ...msg, text: fullText } : msg)));
+        }
+        phoneAskedByBotRef.current = /whatsapp|n[uú]mero|tel[eé]fono|phone|ciudad/i.test(fullText);
+      } catch (e) {
+        console.warn('Escalation ack append failed:', e);
       }
       // Simulate tool execution since the API doesn't support function calls
       if (fullText.includes('email_conversation_to_admin') || fullText.includes('transferencia electrónica')) {

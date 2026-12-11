@@ -9,8 +9,7 @@
 // The client then renders the reply view for that session only.
 
 import { verifyStaffToken } from './_staff-token.js';
-import { getDoc, setDoc } from './_firestore-rest.js';
-import { editTelegramMessage } from './_telegram.js';
+import { getDoc } from './_firestore-rest.js';
 
 const SID_RE = /^[\w-]{1,120}$/;
 
@@ -37,46 +36,19 @@ export default async function handler(req, res) {
     const f = doc.fields || {};
     const current = String(f.status || '');
 
-    // ABRIR LA ALERTA ES TOMAR LA CONVERSACIÓN.
-    // Antes este endpoint era de sólo lectura: el asesor entraba desde el link del teléfono, veía la
-    // conversación y la alerta seguía marcada "necesita humano" porque el paso de aceptar vivía en el
-    // panel. Reclamarla aquí apaga la alerta en el mismo toque, sin un segundo paso.
-    let claimed = false;
-    if (current === 'human_requested') {
-      const by = String(body.by || req.query?.by || '').trim().slice(0, 60) || 'Asesor';
-      try {
-        await setDoc(
-          `conversations/${sessionId}`,
-          {
-            status: 'human_assigned',
-            assignedToName: by,
-            claimedAt: new Date().toISOString(),
-            claimedFrom: 'alert_link',
-          },
-          ['status', 'assignedToName', 'claimedAt', 'claimedFrom']
-        );
-        claimed = true;
-      } catch (e) {
-        // Reclamar es best-effort: si falla, el asesor debe poder entrar igual y responder.
-        console.error('[staff-enter] claim failed:', e?.message || e);
-      }
-    }
-
-    // Y que el teléfono deje de mostrar un ticket abierto (best effort, sólo si hay alerta registrada).
-    if (claimed && f.tgAlertChatId && f.tgAlertMessageId) {
-      const stamp = new Date().toLocaleString('es-CO', { timeZone: 'America/Bogota' });
-      editTelegramMessage(
-        String(f.tgAlertChatId),
-        String(f.tgAlertMessageId),
-        `👀 <b>EN ATENCIÓN</b> — abierto por el equipo\n${stamp}\nSesión: ${sessionId}`
-      ).catch(() => { /* nunca bloquea la entrada del asesor */ });
-    }
+    // ── 2026-12-11 (requisito cliente): ABRIR LA ALERTA YA NO RECLAMA LA SESIÓN ─────
+    // Antes, abrir el link marcaba human_assigned y la escalera SLA (2/5/10 min) se
+    // detenía aunque el asesor NUNCA escribiera: el cliente esperaba y se iba
+    // (caso session_1797005650246_6lssxb3fj: staffInteractions 0, salida a los ~4 min).
+    // Ahora la sesión queda human_requested y el estatus cambia SOLO cuando el asesor
+    // envía su primer mensaje (StaffReply / ConversationMonitor). Así la oportunidad
+    // permanece pendiente hasta que alguien registre la atención real.
 
     return res.status(200).json({
       ok: true,
       sessionId,
-      status: claimed ? 'human_assigned' : current,
-      claimed,
+      status: current,
+      claimed: false,
       customerName: f.customerName || '',
       tokenExpiresAt: verdict.tokenExpiresAt,
     });

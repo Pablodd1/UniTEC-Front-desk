@@ -809,6 +809,8 @@ export const extractCustomerData = async (
   if (safeData?.name) update.customerName = safeData.name;
   if (safeData?.email) update.customerEmail = safeData.email;
   if (safeData?.phone) update.customerPhone = safeData.phone;
+  // Ciudad capturada en la respuesta de contacto (nombre + WhatsApp + ciudad, una sola vez).
+  if (safeData?.city) update.customerCity = safeData.city;
 
   // Update locally
   const local = getLocalSessions();
@@ -819,6 +821,7 @@ export const extractCustomerData = async (
     if (data?.name) local[idx].customerName = data.name;
     if (data?.email) local[idx].customerEmail = data.email;
     if (data?.phone) local[idx].customerPhone = data.phone;
+    if (data?.city) local[idx].customerCity = data.city;
     saveLocalSessions(local);
   }
 

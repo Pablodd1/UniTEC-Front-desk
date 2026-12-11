@@ -4,6 +4,8 @@ import { collection, addDoc } from 'firebase/firestore';
 // --- Unified escalation: fires Telegram + Email + WhatsApp + SMS in one server call ---
 export interface EscalationData {
   type: 'quote' | 'staff' | 'sla' | 'abandon' | 'contact' | 'custom';
+  /** Sub-clasificación comercial (ej. 'gerencia' → "SOLICITUD GERENCIA COMERCIAL"). */
+  subtype?: string;
   priority?: 'low' | 'medium' | 'high' | 'urgent';
   customerName?: string;
   customerPhone?: string;

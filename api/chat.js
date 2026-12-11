@@ -795,7 +795,8 @@ ${_bp.rules}`;
           ...(req.headers['x-diag'] ? { ms: latencyMs, dbg: { sawError, stats: dbgStats } } : {}),
           ...(isEscalation && {
             escalation: {
-              type: isQuote ? 'quote' : isStaff ? 'staff' : 'custom',
+              // Prioridad (cliente): humano > cotización (staff gana sobre quote).
+              type: isStaff ? 'staff' : isQuote ? 'quote' : 'custom',
               priority: 'high',
               trigger: 'server_detected',
               originalMessage: message,
@@ -962,7 +963,8 @@ ${_bp.rules}`;
             ...(req.headers['x-diag'] ? { ms: latencyMs } : {}),
             ...(isEscalation && {
               escalation: {
-                type: isQuote ? 'quote' : isStaff ? 'staff' : 'custom',
+                // Prioridad (cliente): humano > cotización (staff gana sobre quote).
+                type: isStaff ? 'staff' : isQuote ? 'quote' : 'custom',
                 priority: 'high',
                 trigger: 'server_detected',
                 originalMessage: message,
