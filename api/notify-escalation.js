@@ -14,8 +14,8 @@ import { staffUrl } from './_staff-token.js';
 // Mandatory disposition: el traspaso a humano (type 'staff') o una escalación 'urgent' marca la
 // sesión como `dispositionRequired` para que el asesor la tipifique antes de cerrarla.
 import { isDispositionRequiredEscalation } from './_disposition.js';
-// CRM Nexus (Google AppSheet): registro automático del contacto con motivo + historial.
-// Fails-safe: sin NEXUS_APP_ID/NEXUS_ACCESS_KEY devuelve {configured:false} y no altera nada.
+// CRM Nexus ("2 Task manager Sellers", Firestore propio): registro automático del contacto
+// con motivo + historial. Fails-safe: errores de Nexus nunca rompen la alerta del equipo.
 import { writeNexusContact } from './nexus.js';
 
 // --- CORS ---

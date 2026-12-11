@@ -1,59 +1,76 @@
-// POST /api/nexus — registra/actualiza el contacto en CRM Nexus (Google AppSheet).
+// POST /api/nexus — registra el contacto en CRM Nexus ("2 Task manager Sellers").
 //
-// Integración server-side con la AppSheet REST API:
-//   POST https://api.appsheet.com/api/v1/apps/{appId}/tables/{table}/Action
-//   Header: ApplicationAccessKey: <key>
+// Nexus es una app React+Express construida en Google AI Studio, con Firestore propio
+// (proyecto gen-lang-client-0329981830). Sus reglas permiten create/update público en
+// leads/tasks, así que el chatbot escribe DIRECTAMENTE en el Firestore de Nexus — no se
+// toca el servidor ni el front de Nexus. La app reacciona en vivo (listeners).
 //
-// Requisito del cliente (2026-12-11): registrar automáticamente los contactos en Nexus
-// con motivo de la solicitud + historial de la conversación, y solo considerar "registrado"
-// cuando la API confirme técnicamente (AddRows devuelve el RowNumber de la fila creada).
+// Requisito del cliente (2026-12-11): registrar automáticamente el contacto con motivo +
+// historial de la conversación, clasificar la oportunidad y mantenerla pendiente hasta que
+// un asesor la atienda (lead estado 'no_contactado' + tarea de contacto en el task manager).
 //
-// Fails-safe: sin NEXUS_APP_ID / NEXUS_ACCESS_KEY el endpoint responde {configured:false}
-// y el flujo de escalamiento sigue idéntico. La escritura nunca bloquea la alerta.
+// Comportamiento:
+//   - Upsert por teléfono: si ya existe un lead con ese teléfono se actualiza (nota +
+//     historial + prioridad); si no, se crea lead + tarea de seguimiento.
+//   - Dedupe 90 s por sesión del chatbot (lastNexusAt).
+//   - dryRun=true hace una query que no escribe: valida clave + base de datos + reglas.
+//   - Fails-safe: cualquier error se reporta y NUNCA rompe la alerta del equipo.
 //
-// Variables de entorno:
-//   NEXUS_APP_ID       (obligatoria)  — App ID (parte final del URL de la app en AppSheet)
-//   NEXUS_ACCESS_KEY   (obligatoria)  — ApplicationAccessKey (AppSheet → Integrations → API)
-//   NEXUS_TABLE        (opcional)     — tabla destino, default 'Contactos'
-//   NEXUS_COL_*        (opcionales)   — mapeo de columnas: NEXUS_COL_NAME, NEXUS_COL_PHONE,
-//                                       NEXUS_COL_CITY, NEXUS_COL_EMAIL, NEXUS_COL_MOTIVO,
-//                                       NEXUS_COL_HISTORIAL, NEXUS_COL_BRAND, NEXUS_COL_SESION
-//
-// Body: { sessionId, name, phone, city, email, motivo, historial: [{role,text}], brand,
-//         dryRun?: true }
-//   dryRun=true hace un Action=Find que NO escribe: sirve para validar conectividad y
-//   mapeo de columnas sin ensuciar el CRM.
+// Env (opcionales, con defaults públicos del repo de Nexus):
+//   NEXUS_API_KEY, NEXUS_PROJECT_ID, NEXUS_DB_ID
 
 import { getDoc, setDoc } from './_firestore-rest.js';
 
-const APPSHEET_BASE = 'https://api.appsheet.com/api/v1/apps';
+const NEXUS_API_KEY = process.env.NEXUS_API_KEY || 'AIzaSyBI97-vP0oBbHwtFRM_zZNVeC82mVeNQGk';
+const NEXUS_PROJECT = process.env.NEXUS_PROJECT_ID || 'gen-lang-client-0329981830';
+const NEXUS_DB = process.env.NEXUS_DB_ID || 'ai-studio-2taskmanagersell-5a8c1bad-2c9d-47c1-ba8d-c26cb9582d25';
 
-// ── Mapeo de columnas: defaults hispanos estándar, ajustables por env ────────────
-function colMap() {
-  return {
-    name: process.env.NEXUS_COL_NAME || 'Nombre',
-    phone: process.env.NEXUS_COL_PHONE || 'Telefono',
-    city: process.env.NEXUS_COL_CITY || 'Ciudad',
-    email: process.env.NEXUS_COL_EMAIL || 'Correo',
-    motivo: process.env.NEXUS_COL_MOTIVO || 'Motivo',
-    historial: process.env.NEXUS_COL_HISTORIAL || 'Historial',
-    brand: process.env.NEXUS_COL_BRAND || 'Marca',
-    sesion: process.env.NEXUS_COL_SESION || 'Sesion',
-  };
+const FS_BASE = `https://firestore.googleapis.com/v1/projects/${NEXUS_PROJECT}/databases/${NEXUS_DB}/documents`;
+
+// ── Autenticación: token anónimo del proyecto Nexus (si está habilitado) ──────────
+// Si el signUp anónimo falla, se usa solo ?key= (las reglas de Nexus permiten escritura pública).
+let _token = null;
+let _tokenAt = 0;
+async function nexusToken() {
+  try {
+    if (_token && Date.now() - _tokenAt < 3000000) return _token;
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${NEXUS_API_KEY}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ returnSecureToken: true }),
+        signal: AbortSignal.timeout(8000),
+      }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    _token = data.idToken || null;
+    _tokenAt = Date.now();
+    return _token;
+  } catch {
+    return null;
+  }
 }
 
-function nexusConfig() {
-  const appId = String(process.env.NEXUS_APP_ID || '').trim();
-  const key = String(process.env.NEXUS_ACCESS_KEY || '').trim();
-  return {
-    configured: Boolean(appId && key),
-    appId,
-    key,
-    table: String(process.env.NEXUS_TABLE || 'Contactos').trim() || 'Contactos',
-  };
+async function fsCall(path, opts = {}) {
+  const token = await nexusToken();
+  const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+  const url = token ? path : `${path}${path.includes('?') ? '&' : '?'}key=${NEXUS_API_KEY}`;
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return fetch(url, { ...opts, headers, signal: AbortSignal.timeout(10000) });
 }
 
-function formatHistorial(historial, cols) {
+const sv = (v) => ({ stringValue: String(v) });
+const bv = (v) => ({ booleanValue: !!v });
+const iv = (v) => ({ integerValue: String(Math.round(Number(v) || 0)) });
+const tv = (v) => ({ timestampValue: new Date(v).toISOString() });
+
+// Bogotá (UTC-5, sin DST): fechas del CRM en el huso del equipo.
+const bogotaNow = () => new Date(Date.now() - 5 * 3600 * 1000);
+const todayStr = () => bogotaNow().toISOString().slice(0, 10);
+
+function formatHistorial(historial) {
   const turns = Array.isArray(historial) ? historial.slice(-10) : [];
   if (!turns.length) return '';
   return turns
@@ -61,109 +78,209 @@ function formatHistorial(historial, cols) {
       const who = t?.role === 'user' ? 'Cliente' : t?.role === 'staff' ? 'Asesor' : 'Bot';
       return `${who}: ${String(t?.text || '').replace(/\s+/g, ' ').slice(0, 220)}`;
     })
-    .join('\n')
-    .slice(0, 1600);
+    .join('\n');
 }
 
-// ── Núcleo compartido (lo usa el handler y notify-escalation) ────────────────────
-export async function writeNexusContact(input = {}) {
-  const cfg = nexusConfig();
-  if (!cfg.configured) {
-    return { configured: false, ok: false, skipped: 'not_configured' };
+// ── Leads ─────────────────────────────────────────────────────────────────────────
+async function findLeadByPhone(phone) {
+  const q = {
+    structuredQuery: {
+      from: [{ collectionId: 'leads' }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath: 'telefono' },
+          op: 'EQUAL',
+          value: { stringValue: String(phone) },
+        },
+      },
+      limit: 2,
+    },
+  };
+  const res = await fsCall(`${FS_BASE}:runQuery`, { method: 'POST', body: JSON.stringify(q) });
+  if (!res.ok) {
+    throw new Error(`nexus_http_${res.status}: ${String(await res.text().catch(() => '')).slice(0, 200)}`);
   }
+  const rows = await res.json();
+  const doc = (Array.isArray(rows) ? rows : []).find((r) => r && r.document);
+  if (!doc) return null;
+  return { id: doc.document.name.split('/').pop(), fields: doc.document.fields || {} };
+}
 
+async function createLead(fields) {
+  const res = await fsCall(`${FS_BASE}/leads`, { method: 'POST', body: JSON.stringify({ fields }) });
+  if (!res.ok) {
+    throw new Error(`nexus_http_${res.status}: ${String(await res.text().catch(() => '')).slice(0, 200)}`);
+  }
+  const doc = await res.json();
+  return doc?.name?.split('/').pop() || '';
+}
+
+async function updateLead(id, fields) {
+  const mask = Object.keys(fields).map((f) => `updateMask.fieldPaths=${f}`).join('&');
+  const res = await fsCall(`${FS_BASE}/leads/${id}?${mask}`, { method: 'PATCH', body: JSON.stringify({ fields }) });
+  if (!res.ok) {
+    throw new Error(`nexus_http_${res.status}: ${String(await res.text().catch(() => '')).slice(0, 200)}`);
+  }
+  return id;
+}
+
+async function createTask(task) {
+  const res = await fsCall(`${FS_BASE}/tasks`, { method: 'POST', body: JSON.stringify({ fields: task }) });
+  if (!res.ok) return '';
+  const doc = await res.json();
+  return doc?.name?.split('/').pop() || '';
+}
+
+function fv(fields, key) {
+  const v = fields?.[key];
+  if (!v || typeof v !== 'object') return '';
+  return v.stringValue || v.integerValue || '';
+}
+
+// ── Núcleo compartido (handler + notify-escalation) ───────────────────────────────
+export async function writeNexusContact(input = {}) {
   const {
     sessionId = '', name = '', phone = '', city = '', email = '',
     motivo = '', historial, brand = '', dryRun = false,
   } = input;
 
-  // Sin ningún dato de contacto no hay qué registrar.
-  if (!dryRun && !String(phone || '').trim() && !String(email || '').trim() && !String(name || '').trim()) {
+  const p = String(phone || '').trim();
+  const m = String(motivo || '').trim();
+
+  if (!dryRun && !p && !String(email || '').trim()) {
     return { configured: true, ok: false, skipped: 'no_data' };
   }
 
-  const cols = colMap();
-
-  // Dedupe 90 s por sesión (mismo criterio que el resto de escalamientos): la captura
-  // de datos dispara UN registro, no uno por reintento.
-  let deduped = false;
-  if (sessionId) {
+  // Dedupe 90 s por sesión del chatbot (mismo criterio que los escalamientos).
+  if (sessionId && !dryRun) {
     try {
       const prev = await getDoc(`conversations/${sessionId}`);
       const lastAt = Date.parse(prev?.fields?.lastNexusAt || '') || 0;
       if (lastAt && Date.now() - lastAt < 90000) {
-        deduped = true;
         return { configured: true, ok: true, deduped: true, lastNexusAt: prev?.fields?.lastNexusAt };
       }
-    } catch {
-      // best-effort: un fallo de dedupe no bloquea la escritura
+    } catch { /* best-effort */ }
+  }
+
+  if (dryRun) {
+    // Query de lectura que NO escribe: valida clave + base + reglas de Nexus.
+    try {
+      await findLeadByPhone('__nexus_probe_never__');
+      return { configured: true, ok: true, dryRun: true, up: true };
+    } catch (e) {
+      return { configured: true, ok: false, dryRun: true, error: String(e?.message || e).slice(0, 200) };
     }
   }
 
-  let action;
-  let body;
-  if (dryRun) {
-    // Find que no puede devolver filas: valida appId + tabla + columnas SIN escribir.
-    action = 'Find';
-    body = {
-      Action: 'Find',
-      Properties: { Locale: 'es-CO' },
-      Selector: `FILTER(${cfg.table}, [${cols.sesion}] = "__nexus_probe_never__")`,
-      RowKeys: [],
-    };
-  } else {
-    const row = {};
-    if (name) row[cols.name] = String(name).slice(0, 120);
-    if (phone) row[cols.phone] = String(phone).slice(0, 40);
-    if (city) row[cols.city] = String(city).slice(0, 80);
-    if (email) row[cols.email] = String(email).slice(0, 120);
-    if (motivo) row[cols.motivo] = String(motivo).slice(0, 160);
-    if (historial?.length) row[cols.historial] = formatHistorial(historial, cols);
-    if (brand) row[cols.brand] = String(brand).slice(0, 40);
-    if (sessionId) row[cols.sesion] = String(sessionId).slice(0, 80);
-    action = 'Add';
-    body = {
-      Action: 'Add',
-      Properties: { Locale: 'es-CO', Timezone: 'America/Bogota' },
-      Rows: [row],
-    };
-  }
+  const fullName = String(name || '').trim() || 'Cliente';
+  const parts = fullName.split(/\s+/);
+  const nombre = parts[0] || 'Cliente';
+  const apellido = parts.slice(1).join(' ') || '';
+  const ciudad = String(city || '').trim();
+  const historialText = formatHistorial(historial);
+  const detalles = [m, historialText ? `Historial de la conversación:\n${historialText}` : '']
+    .filter(Boolean).join('\n\n').slice(0, 1500);
+  const priority = m.includes('GERENCIA') ? 'high' : 'medium';
+  const nowIso = new Date().toISOString();
 
   try {
-    const res = await fetch(`${APPSHEET_BASE}/${cfg.appId}/tables/${cfg.table}/Action`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ApplicationAccessKey: cfg.key,
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(10000),
-    });
+    let mode = 'created';
+    let leadId = '';
+    let taskId = '';
 
-    if (!res.ok) {
-      const snippet = String(await res.text().catch(() => '')).slice(0, 300);
-      return { configured: true, ok: false, error: `nexus_http_${res.status}`, detail: snippet, dryRun };
-    }
+    const existing = p ? await findLeadByPhone(p) : null;
 
-    const data = await res.json().catch(() => ({}));
-    const created = Array.isArray(data?.AddRows) ? data.AddRows[0] : null;
-    const nexusId = created?.RowNumber != null ? String(created.RowNumber) : '';
+    if (existing) {
+      mode = 'updated';
+      leadId = existing.id;
+      const prevNotas = Array.isArray(existing.fields?.notas?.arrayValue?.values)
+        ? existing.fields.notas.arrayValue.values : [];
+      const prevHistorial = Array.isArray(existing.fields?.historial?.arrayValue?.values)
+        ? existing.fields.historial.arrayValue.values : [];
+      const nota = {
+        mapValue: { fields: {
+          id: sv(`bot-${Date.now()}`),
+          type: sv('text'),
+          content: sv(`[Chatbot IAgo] ${m}${historialText ? ' · Ver detalles.' : ''}`.slice(0, 500)),
+          timestamp: tv(nowIso),
+        } },
+      };
+      const histEvent = {
+        mapValue: { fields: {
+          id: sv(`bot-hist-${Date.now()}`),
+          action: sv('Nuevo contacto desde el chatbot'),
+          timestamp: tv(nowIso),
+          user: sv('Chatbot IAgo'),
+          eventType: sv('note_added'),
+        } },
+      };
+      const update = {
+        notas: { arrayValue: { values: [...prevNotas, nota] } },
+        historial: { arrayValue: { values: [...prevHistorial, histEvent] } },
+        detalles: sv(detalles),
+        deleted: bv(false),
+        nextFollowUp: sv(todayStr()),
+      };
+      if (priority === 'high') update.priority = sv('high');
+      if (ciudad && !fv(existing.fields, 'ciudad')) update.ciudad = sv(ciudad);
+      await updateLead(leadId, update);
+    } else {
+      const historial = [{
+        mapValue: { fields: {
+          id: sv(`bot-hist-${Date.now()}`),
+          action: sv('Creación desde el chatbot IAgo UNITEC'),
+          timestamp: tv(nowIso),
+          user: sv('Chatbot IAgo'),
+          eventType: sv('creation'),
+        } },
+      }];
+      leadId = await createLead({
+        nombre: sv(nombre.slice(0, 60)),
+        apellido: sv(apellido.slice(0, 60)),
+        empresa: sv('Particular'),
+        pais: sv(ciudad ? 'Colombia' : ''),
+        ...(ciudad ? { ciudad: sv(ciudad.slice(0, 80)) } : {}),
+        celular: p ? sv(p.slice(0, 40)) : undefined,
+        telefono: p ? sv(p.slice(0, 40)) : undefined,
+        categoriaOrigen: sv('Chatbot IAgo UNITEC'),
+        estado: sv('no_contactado'),
+        valorEstimado: iv(0),
+        notas: { arrayValue: { values: [] } },
+        historial: { arrayValue: { values: historial } },
+        detalles: sv(detalles),
+        email: sv(String(email || '').slice(0, 120)),
+        assignedTo: sv(''),
+        createdBy: sv('chatbot-unitec'),
+        createdByName: sv('Chatbot IAgo UNITEC'),
+        priority: sv(priority),
+        nextFollowUp: sv(todayStr()),
+        deleted: bv(false),
+      });
+      if (!leadId) throw new Error('nexus_no_lead_confirmation');
 
-    if (dryRun) {
-      return { configured: true, ok: true, dryRun: true, rowsSeen: Array.isArray(data?.Rows) ? data.Rows.length : null };
-    }
-    if (!nexusId) {
-      return { configured: true, ok: false, error: 'nexus_no_row_confirmation', detail: JSON.stringify(data).slice(0, 300) };
+      // Tarea de seguimiento en el task manager: la oportunidad queda pendiente hasta
+      // que el asesor la marque completada (atención registrada).
+      taskId = await createTask({
+        leadId: sv(leadId),
+        leadNombre: sv(fullName.slice(0, 80)),
+        title: sv(`Contactar: ${fullName}`.slice(0, 120)),
+        description: sv(`${m} · Tel: ${p || '—'} · Ciudad: ${ciudad || '—'}`.slice(0, 300)),
+        dueDate: sv(todayStr()),
+        completed: bv(false),
+        priority: sv(priority),
+        assignedTo: sv(''),
+        assignedToName: sv('Sin asignar'),
+        createdAt: tv(nowIso),
+      });
     }
 
     const at = new Date().toISOString();
-    // Confirma técnicamente en la sesión: dedupe + auditoría legible en el panel.
     if (sessionId) {
-      await setDoc(`conversations/${sessionId}`, { lastNexusAt: at, nexusId }, ['lastNexusAt', 'nexusId'])
+      await setDoc(`conversations/${sessionId}`, { lastNexusAt: at, nexusId: leadId }, ['lastNexusAt', 'nexusId'])
         .catch((e) => console.warn('[nexus] session stamp failed:', e?.message || e));
     }
 
-    return { configured: true, ok: true, nexusId, at };
+    return { configured: true, ok: true, nexusId: leadId, mode, taskId, at };
   } catch (e) {
     return { configured: true, ok: false, error: String(e?.message || e).slice(0, 200) };
   }
@@ -196,12 +313,10 @@ export default async function handler(req, res) {
   if (!setCORS(res, req)) return;
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method === 'GET') {
-    // Read-only: estado de la configuración, sin exponer la key.
-    const cfg = nexusConfig();
     return res.status(200).json({
-      configured: cfg.configured,
-      appId: cfg.appId ? `${cfg.appId.slice(0, 4)}…` : '',
-      table: cfg.table,
+      configured: Boolean(NEXUS_API_KEY && NEXUS_PROJECT && NEXUS_DB),
+      projectId: NEXUS_PROJECT,
+      target: 'firestore (nexus)',
     });
   }
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method Not Allowed' });
@@ -219,11 +334,6 @@ export default async function handler(req, res) {
     dryRun: Boolean(body.dryRun),
   });
 
-  if (!result.configured) {
-    return res.status(200).json({ ok: false, configured: false, error: 'not_configured' });
-  }
-  if (result.ok) {
-    return res.status(200).json({ ok: true, ...result });
-  }
+  if (result.ok) return res.status(200).json({ ok: true, ...result });
   return res.status(502).json({ ok: false, ...result });
 }
