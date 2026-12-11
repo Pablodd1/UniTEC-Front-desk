@@ -14,6 +14,9 @@ import { staffUrl } from './_staff-token.js';
 // Mandatory disposition: el traspaso a humano (type 'staff') o una escalación 'urgent' marca la
 // sesión como `dispositionRequired` para que el asesor la tipifique antes de cerrarla.
 import { isDispositionRequiredEscalation } from './_disposition.js';
+// CRM Nexus (Google AppSheet): registro automático del contacto con motivo + historial.
+// Fails-safe: sin NEXUS_APP_ID/NEXUS_ACCESS_KEY devuelve {configured:false} y no altera nada.
+import { writeNexusContact } from './nexus.js';
 
 // --- CORS ---
 function setCORS(res, req) {
@@ -224,6 +227,7 @@ function buildTelegramMessage(d) {
     `<b>Prioridad:</b> ${nn(d.priority)}`,
     `<b>Cliente:</b> ${nn(d.customerName)}`,
     `<b>Teléfono:</b> ${nn(d.customerPhone)}`,
+    ...(d.city ? [`<b>Ciudad:</b> ${nn(d.city)}`] : []),
     `<b>Correo:</b> ${nn(d.customerEmail)}`,
     `<b>Producto/intención:</b> ${nn(d.product)}`,
     `<b>Marca:</b> ${nn(d.brand)}`,
@@ -267,6 +271,7 @@ function buildEmailHtml(d) {
   <div class="content">
   <p><strong>Cliente:</strong> ${d.customerName || 'Desconocido'}</p>
   <p><strong>Teléfono:</strong> ${d.customerPhone || 'No indicado'}</p>
+  ${d.city ? `<p><strong>Ciudad:</strong> ${d.city}</p>` : ''}
   ${d.customerEmail ? `<p><strong>Correo:</strong> ${d.customerEmail}</p>` : ''}
   <p><strong>Marca:</strong> ${d.brand || 'Desconocida'}</p>
   <p><strong>Mensaje:</strong></p>
@@ -337,8 +342,10 @@ export async function sendMeetingAlert(d) {
 }
 
 // --- Persistence: audit doc + the counters the panels/reports read ---
-async function recordEscalation(d, results, anySuccess) {
-  const channels = Object.entries(results).map(([name, r]) => ({
+async function recordEscalation(d, results, anySuccess, nexus = null) {
+  // 'nexus' NO es un canal de alerta: no entra en el conteo de canales ni puede
+  // pintar el monitor de amarillo (un fallo de CRM no es un fallo de alerta).
+  const channels = Object.entries(results).filter(([name]) => name !== 'nexus').map(([name, r]) => ({
     channel: name,
     ok: !!r?.success,
     // Un canal "skipped" (p. ej. WhatsApp cuando el SMS ya salió) no es un fallo: no debe
@@ -365,6 +372,10 @@ async function recordEscalation(d, results, anySuccess) {
       pageUrl: d.pageUrl || '',
       waitingSince: d.waitingSince || stamp,
       channels, delivered, failed, anyDelivered: anySuccess,
+      // CRM Nexus: resultado del registro (confirmación técnica o motivo del fallo).
+      nexusOk: !!(nexus && nexus.ok),
+      nexusId: (nexus && nexus.nexusId) ? String(nexus.nexusId) : '',
+      nexusError: (nexus && (nexus.error || nexus.skipped)) ? String(nexus.error || nexus.skipped).slice(0, 160) : '',
       createdAt: stamp,
     });
   } catch (err) {
@@ -459,6 +470,8 @@ export default async function handler(req, res) {
     message,
     brand,
     sessionId,
+    city,          // ciudad capturada junto al contacto (Nexus)
+    motivo,        // motivo comercial explícito (Nexus / captura de datos)
     adminPhone,    // override single target phone
     phones,        // array of target phones
     dashboardUrl,
@@ -476,7 +489,7 @@ export default async function handler(req, res) {
   const d = {
     type, subtype, priority: priority || 'high',
     customerName, customerPhone, customerEmail,
-    message, brand, sessionId,
+    message, brand, sessionId, city, motivo,
     pageUrl, waitingSince, product, slaStage,
     transcript: Array.isArray(transcript) ? transcript.slice(-8) : null,
     // LINK DE UN TOQUE: firmado + atado a la sesión, abre SOLO esa conversación sin pedir la
@@ -567,9 +580,30 @@ export default async function handler(req, res) {
 
   const anySuccess = Object.values(results).some(r => r.success);
 
+  // ── CRM Nexus (AppSheet): registro automático del contacto (requisito cliente) ──
+  // Motivo comercial tipificado + historial de la conversación. Fails-safe: sin
+  // configuración devuelve {configured:false} y la alerta sigue exactamente igual.
+  const nexus = await writeNexusContact({
+    sessionId: d.sessionId,
+    name: d.customerName,
+    phone: d.customerPhone,
+    city: d.city,
+    email: d.customerEmail,
+    motivo: d.motivo || (
+      d.subtype === 'gerencia' ? 'SOLICITUD GERENCIA COMERCIAL'
+      : d.type === 'staff' ? 'Cliente pidió un asesor'
+      : d.type === 'quote' ? 'Solicitud de cotización'
+      : d.type === 'contact' ? 'Datos de contacto capturados'
+      : d.type || 'Escalamiento'
+    ),
+    historial: d.transcript,
+    brand: d.brand,
+  }).catch((e) => ({ configured: true, ok: false, error: String(e?.message || e).slice(0, 200) }));
+  results.nexus = nexus;
+
   // Persist BEFORE answering, and even when every channel failed: an undelivered alert must still
   // show up in the audit trail and in the session counters the monitors read.
-  const persistence = await recordEscalation(d, results, anySuccess).catch((err) => {
+  const persistence = await recordEscalation(d, results, anySuccess, nexus).catch((err) => {
     console.error('[escalation] persistence failed:', err?.message || err);
     return { error: String(err?.message || err) };
   });

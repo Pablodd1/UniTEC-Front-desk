@@ -573,6 +573,9 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
   }, [messages, isLoading]);
 
   const staffAlertSentRef = useRef(false);
+  // Tipo del escalamiento que disparó la alerta (para tipificar el motivo en CRM Nexus
+  // cuando el cliente entrega sus datos después).
+  const escalationKindRef = useRef<'quote' | 'staff' | 'gerencia' | null>(null);
   // Takeover UX: el aviso de "un asesor ya está atendiendo" se mostraba en CADA mensaje y el cliente
   // lo vivía como un bucle ("cada que te hablo me sale eso"). Estas banderas lo limitan a una vez.
   const staffNoticeShownRef = useRef(false);
@@ -611,6 +614,7 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
     // gana sobre la cotización. Una sola ruta de atención.
     const isGerencia = gerenciaKeywords.some(kw => lowercaseText.includes(kw));
     const escalationType: 'quote' | 'staff' = isStaff ? 'staff' : 'quote';
+    escalationKindRef.current = isGerencia ? 'gerencia' : escalationType;
     const waitingSince = new Date().toISOString();
     escalationAtRef.current = waitingSince;
 
@@ -799,6 +803,10 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
               customerName: merged.name || '',
               customerPhone: merged.phone || '',
               customerEmail: merged.email || '',
+              city: merged.city || '',
+              // El motivo llega tipificado a CRM Nexus: si la conversación nació pidiendo
+              // gerencia, la oportunidad se clasifica "SOLICITUD GERENCIA COMERCIAL".
+              motivo: escalationKindRef.current === 'gerencia' ? 'SOLICITUD GERENCIA COMERCIAL' : undefined,
               message: `El cliente compartió su WhatsApp: ${merged.phone}${merged.city ? ` · Ciudad: ${merged.city}` : ''}`,
               brand: brandId || 'unitec',
               sessionId: conversationId || '',
@@ -856,11 +864,13 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
           // que dejó el teléfono"). Se extrae aquí, en el camino vivo.
           const takeoverName = explicitName(text);
           const takeoverPhone = text.match(/(\+?\d[\d\s\-().]{6,})/);
-          if (takeoverName || takeoverPhone) {
+          const takeoverCity = extractCity(text);
+          if (takeoverName || takeoverPhone || takeoverCity) {
             const merged: any = {
               ...(extractedPii || {}),
               ...(takeoverName ? { name: takeoverName.charAt(0).toUpperCase() + takeoverName.slice(1) } : {}),
               ...(takeoverPhone ? { phone: takeoverPhone[1].trim() } : {}),
+              ...(takeoverCity ? { city: takeoverCity } : {}),
             };
             setExtractedPii(merged);
             extractCustomerData(conversationId, merged).catch(console.warn);
@@ -871,7 +881,9 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
                 priority: 'medium',
                 customerName: merged.name || '',
                 customerPhone: merged.phone || '',
-                message: `Datos del cliente durante la conversación: ${merged.name || 'sin nombre'} · ${merged.phone || 'sin teléfono'}`,
+                customerEmail: merged.email || '',
+                city: merged.city || '',
+                message: `Datos del cliente durante la conversación: ${merged.name || 'sin nombre'} · ${merged.phone || 'sin teléfono'}${merged.city ? ` · ${merged.city}` : ''}`,
                 brand: brandId || 'unitec',
                 sessionId: conversationId,
                 transcript: messages.slice(-4).map((m) => ({ role: m.role, text: m.text })),

@@ -6,6 +6,10 @@ export interface EscalationData {
   type: 'quote' | 'staff' | 'sla' | 'abandon' | 'contact' | 'custom';
   /** Sub-clasificación comercial (ej. 'gerencia' → "SOLICITUD GERENCIA COMERCIAL"). */
   subtype?: string;
+  /** Motivo comercial explícito (se registra en CRM Nexus). */
+  motivo?: string;
+  /** Ciudad capturada junto al contacto (se registra en CRM Nexus). */
+  city?: string;
   priority?: 'low' | 'medium' | 'high' | 'urgent';
   customerName?: string;
   customerPhone?: string;
