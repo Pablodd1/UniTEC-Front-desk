@@ -666,10 +666,11 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
     // ── Una sola respuesta por solicitud (Novedades 2026-12-11) ─────────────────────
     // Las burbujas fijas de "ya avisé" y "dame tu WhatsApp" se ELIMINAN: pintaban DOS
     // mensajes encima de la respuesta de la IA y ejecutaban protocolos en paralelo.
-    // La IA responde UNA vez (pautas + training); la confirmación de notificación se
-    // agrega DENTRO de esa burbuja y solo con entrega confirmada (sendMessageInner).
-    // La bandera de captura se conserva para persistir el WhatsApp que el cliente dé.
-    if (isQuote && !extractedPii?.phone && !phoneAlreadyAsked.current) {
+    // La IA responde UNA vez (pautas + training); la confirmación de notificación y la
+    // pregunta de captura se agregan DENTRO de esa burbuja (sendMessageInner) y solo
+    // si la IA no las incluyó por su cuenta.
+    // La bandera de captura se conserva para persistir los datos que el cliente dé.
+    if ((isQuote || isStaff) && !extractedPii?.phone && !phoneAlreadyAsked.current) {
       phoneAlreadyAsked.current = true;
       pendingPhoneRequest.current = true;
     }
@@ -1071,21 +1072,35 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
         return;
       }
 
-      // ── Confirmación de notificación VERIFICADA (Novedades 2026-12-11) ─────────────
-      // "Ya avisé a un asesor" solo se agrega si /api/notify-escalation confirmó al menos
-      // un raíl, y DENTRO de la misma burbuja de la IA (una sola respuesta por solicitud).
-      // Si la IA ya lo dijo por su cuenta, no se duplica. También se marca si la IA pidió
-      // el contacto, para que la captura de datos solo consuma respuestas reales a esa pregunta.
+      // ── Confirmación + captura DENTRO de la respuesta de la IA (Novedades 2026-12-11) ─
+      // Una sola burbuja por solicitud. Si el escalamiento disparó y la IA no preguntó por
+      // el contacto, se agrega la pregunta de captura (gerencia/humano: nombre + WhatsApp +
+      // ciudad; cotización: WhatsApp). "Ya avisé a un asesor" solo se agrega si
+      // /api/notify-escalation confirmó al menos un raíl, y sin duplicar lo que la IA dijo.
       try {
         const escResult = await escPromise;
-        if (escResult?.fired && escResult?.confirmed && !/avis[eé]|notific|te contactar/i.test(fullText)) {
-          const ackLine = language === 'en'
-            ? "\n\n✅ I've let our team know — an advisor will contact you right here shortly."
-            : '\n\n✅ Ya avisé a un asesor del equipo: te contactará por aquí en breve.';
-          fullText += ackLine;
-          setMessages(prev => prev.map(msg => (msg.id === botMsgId ? { ...msg, text: fullText } : msg)));
+        if (escResult?.fired) {
+          const alreadyAsksContact = /whatsapp|n[uú]mero|tel[eé]fono|phone|nombre completo|ciudad|de contacto/i.test(fullText);
+          if (!alreadyAsksContact) {
+            const askLine = escResult.gerencia || escResult.type === 'staff'
+              ? (language === 'en'
+                  ? "\n\nTo give you personalized attention and contact you directly, could you share your full name, WhatsApp number and city?"
+                  : '\n\nPara brindarte una atención personalizada y que podamos contactarte, ¿nos compartes tu nombre completo, número de WhatsApp y ciudad?')
+              : (language === 'en'
+                  ? '\n\nTo send you the exact quote, may I have your WhatsApp number? (or type "later")'
+                  : '\n\nPara enviarte la cotización exacta, ¿me compartes tu número de WhatsApp? (o escribe "después")');
+            fullText += askLine;
+            setMessages(prev => prev.map(msg => (msg.id === botMsgId ? { ...msg, text: fullText } : msg)));
+          }
+          if (escResult.confirmed && !/avis[eé]|notific|te contactar/i.test(fullText)) {
+            const ackLine = language === 'en'
+              ? "\n\n✅ I've let our team know — an advisor will contact you right here shortly."
+              : '\n\n✅ Ya avisé a un asesor del equipo: te contactará por aquí en breve.';
+            fullText += ackLine;
+            setMessages(prev => prev.map(msg => (msg.id === botMsgId ? { ...msg, text: fullText } : msg)));
+          }
         }
-        phoneAskedByBotRef.current = /whatsapp|n[uú]mero|tel[eé]fono|phone|ciudad/i.test(fullText);
+        phoneAskedByBotRef.current = /whatsapp|n[uú]mero|tel[eé]fono|phone|nombre completo|ciudad/i.test(fullText);
       } catch (e) {
         console.warn('Escalation ack append failed:', e);
       }
