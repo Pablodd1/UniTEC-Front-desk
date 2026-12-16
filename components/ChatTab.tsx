@@ -88,12 +88,12 @@ const explicitName = (t: string): string => {
   // "soy X" con una consulta larga detrás no es un saludo por nombre
   if (!/me\s+llamo|mi\s+nombre\s+es/i.test(s) && looksLikeIntent(s) && s.split(/\s+/).length > 3) return '';
   return candidate;
+};
 
 // Horas de silencio Bogotá: 21:00-07:00. No se dispara recordatorio ni oferta de llamada en este tramo.
 const isQuietHoursBogota = (): boolean => {
   const h = Number(new Intl.DateTimeFormat('en-US', { hour: 'numeric', hour12: false, timeZone: 'America/Bogota' }).format(new Date()));
   return h >= 21 || h < 7;
-};
 };
 
 // ── Despedida educada (2026-10-15, decisión del owner) ──────────────────────────
