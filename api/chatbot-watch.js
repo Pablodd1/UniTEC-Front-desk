@@ -231,9 +231,17 @@ export default async function handler(req, res) {
   if (channels.ok) report.channels = channels.value;
 
   // ── Hash del bundle servido (detecta deploys no intencionados o corruptos) ──
-  const bundleProbe = await soft(() => probe('/', { timeoutMs: 15000 }));
-  if (bundleProbe.ok && bundleProbe.value.text) {
-    const m = bundleProbe.value.text.match(/assets\/index-([A-Za-z0-9_-]+)\.js/);
+  // Se hace con fetch directo (no probe) porque probe() trunca el texto a 400 chars
+  // y el tag <script> del bundle queda más abajo en el HTML.
+  let bundleHtml = '';
+  try {
+    const bundleRes = await fetch(`${BASE_URL()}/`, { signal: AbortSignal.timeout(15000) });
+    bundleHtml = await bundleRes.text();
+  } catch (err) {
+    bundleHtml = '';
+  }
+  if (bundleHtml) {
+    const m = bundleHtml.match(/assets\/index-([A-Za-z0-9_-]+)\.js/);
     if (m) {
       report.bundle.servedHash = m[1];
       // Hash esperado: se lee de config/main.monitorHash (se actualiza tras cada deploy válido)
@@ -259,7 +267,7 @@ export default async function handler(req, res) {
     }
   } else {
     report.bundle.ok = false;
-    report.bundle.servedHash = bundleProbe.error || 'sin-respuesta';
+    report.bundle.servedHash = 'sin-respuesta';
   }
 
   // ── Severidad ─────────────────────────────────────────────────────────────
