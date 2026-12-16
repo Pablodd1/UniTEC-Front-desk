@@ -88,6 +88,12 @@ const explicitName = (t: string): string => {
   // "soy X" con una consulta larga detrás no es un saludo por nombre
   if (!/me\s+llamo|mi\s+nombre\s+es/i.test(s) && looksLikeIntent(s) && s.split(/\s+/).length > 3) return '';
   return candidate;
+
+// Horas de silencio Bogotá: 21:00-07:00. No se dispara recordatorio ni oferta de llamada en este tramo.
+const isQuietHoursBogota = (): boolean => {
+  const h = Number(new Intl.DateTimeFormat('en-US', { hour: 'numeric', hour12: false, timeZone: 'America/Bogota' }).format(new Date()));
+  return h >= 21 || h < 7;
+};
 };
 
 // ── Despedida educada (2026-10-15, decisión del owner) ──────────────────────────
@@ -439,90 +445,86 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
     }
   }, [showEmailConfirmation]);
 
-    // ===== single-stage idle timer (5-minute abandon & save) =====
-  // Resets ONLY when the USER sends a message or types.
-  // Bot messages (warnings, responses) do NOT reset the timer.
+   // ===== Idle timer: reminder at 3 min + call offer at 8 min =====
+  // Two stages, both keyed to the LAST USER message. Bot messages don't reset.
+  // Stage A (3 min): friendly reminder. Stage B (8 min): offer a commercial call.
+  // Cancelled immediately when the user writes again; one reminder and one offer per session.
+  // Quiet hours 21:00-07:00 Bogotá: no reminder, no offer.
   useEffect(() => {
     if (sessionStatus !== 'active' || !conversationId || messages.length <= 1) return;
 
-    const lastMessage = messages[messages.length - 1];
-    
-    // Do not trigger if the last message was the abandon message
-    if (lastMessage.id?.startsWith('idle_abandon_')) return;
-
-    // Only track USER messages for idle reset — bot messages don't count
     const lastUserMessage = [...messages].reverse().find(m => m.role === 'user');
     const lastUserMsgTime = lastUserMessage?.timestamp ? new Date(lastUserMessage.timestamp).getTime() : Date.now();
-    const timeSinceUserMsg = Date.now() - lastUserMsgTime;
-    
-    let warningTimer: NodeJS.Timeout;
-    let closeTimer: NodeJS.Timeout;
+    idleLastUserAtRef.current = lastUserMsgTime;
 
-    if (lastMessage.id?.startsWith('idle_warning_')) {
-      // Already sent warning, wait 1 more minute to close (5 total)
-      const abandonTimeoutMs = 1 * 60 * 1000; // 1 minute
-      closeTimer = setTimeout(() => {
-        console.log('Session idle for 5 minutes. Closing and saving as completed.');
-        
-        // Update session status to completed and summarize
-        updateSessionStatus(conversationId, 'completed').catch(() => {});
-        summarizeSessionNow(conversationId).catch(console.error);
-        
-        const closingText = language === 'en'
-          ? "It looks like you aren't able to respond right now. I'll close the chat and save our conversation to keep things clean. Feel free to message again whenever you're ready!"
-          : "Veo que en este momento no has podido responder. Por ahora cerraré la conversación y guardaré nuestro progreso para no saturarte. Cuando quieras retomar, solo escríbenos y con gusto continuamos desde donde quedamos. ¡Que tengas un excelente día!";
+    const clearIdleTimers = () => {
+      if (idleReminderRef.current) { clearTimeout(idleReminderRef.current); idleReminderRef.current = null; }
+      if (idleOfferRef.current) { clearTimeout(idleOfferRef.current); idleOfferRef.current = null; }
+    };
 
-        setMessages(prev => [...prev, {
-          id: `idle_abandon_${Date.now()}`,
-          role: 'model',
-          text: closingText,
-          timestamp: new Date()
-        }]);
-      }, abandonTimeoutMs);
-    } else {
-      // Calculate remaining time based on LAST USER message, not last bot message
-      const warningTimeoutMs = 4 * 60 * 1000; // 4 minutes from user's last message
-      const remainingTime = Math.max(0, warningTimeoutMs - timeSinceUserMsg);
-      
-      if (remainingTime === 0) {
-        // Already past 4 minutes since user's last message — send warning immediately
-        console.log('Session idle for 4+ minutes. Sending warning immediately.');
-        const warningText = language === 'en'
-          ? "Shall we continue? I can already prepare the quote with what you told me. If I don't hear back in a minute I'll close the chat and we can pick it up whenever you like."
-          : "¿Seguimos con tu proyecto? Con lo que ya me contaste te puedo preparar la cotización. Si no tengo respuesta en un minuto cierro la conversación y la retomamos cuando quieras 😊";
-          
-        setMessages(prev => {
-          if (prev.some(m => String(m.id).startsWith('idle_warning_'))) return prev;
-          return [...prev, {
-            id: `idle_warning_${Date.now()}`,
-            role: 'model',
-            text: warningText,
-            timestamp: new Date()
-          }];
-        });
-      } else {
-        warningTimer = setTimeout(() => {
-          console.log('Session idle for 4 minutes. Sending warning.');
-          const warningText = language === 'en'
-            ? "Shall we continue? I can already prepare the quote with what you told me. If I don't hear back in a minute I'll close the chat and we can pick it up whenever you like."
-            : "¿Seguimos con tu proyecto? Con lo que ya me contaste te puedo preparar la cotización. Si no tengo respuesta en un minuto cierro la conversación y la retomamos cuando quieras 😊";
-            
-          setMessages(prev => {
-            if (prev.some(m => String(m.id).startsWith('idle_warning_'))) return prev;
-            return [...prev, {
-              id: `idle_warning_${Date.now()}`,
+    const scheduleIdleTimers = () => {
+      if (sessionStatus !== 'active' || !conversationId) return;
+      if (isQuietHoursBogota()) return;
+
+      const now = Date.now();
+      const sinceUser = now - idleLastUserAtRef.current;
+
+      // Stage A: reminder at 3 minutes of silence (once per session)
+      if (!idleReminderSentRef.current) {
+        const reminderDelay = Math.max(0, 3 * 60 * 1000 - sinceUser);
+        idleReminderRef.current = setTimeout(() => {
+          if (idleReminderSentRef.current || isQuietHoursBogota()) return;
+          if (Date.now() - idleLastUserAtRef.current < 3 * 60 * 1000) return; // user replied in the meantime
+          const alreadyReminded = messages.some(m => String(m.id).startsWith('idle_reminder_'));
+          if (!alreadyReminded) {
+            const reminderText = language === 'en'
+              ? 'Are you still there? I can keep helping with your project or prepare a quote whenever you are ready.'
+              : '¿Sigues ahí? Puedo seguir ayudándote con tu proyecto o prepararte una cotización cuando quieras.';
+            setMessages(prev => [...prev, {
+              id: `idle_reminder_${Date.now()}`,
               role: 'model',
-              text: warningText,
-              timestamp: new Date()
-            }];
-          });
-        }, remainingTime);
+              text: reminderText,
+              timestamp: new Date(),
+              skipFirestore: true
+            }]);
+            recordOnboardingTurn(conversationId, '', reminderText, 'menu', brandId).catch(() => {});
+          }
+          idleReminderSentRef.current = true;
+        }, reminderDelay);
       }
-    }
+
+      // Stage B: call offer at 8 minutes of silence (once per session)
+      if (!idleOfferMadeRef.current) {
+        const offerDelay = Math.max(0, 8 * 60 * 1000 - sinceUser);
+        idleOfferRef.current = setTimeout(() => {
+          if (idleOfferMadeRef.current || isQuietHoursBogota()) return;
+          if (Date.now() - idleLastUserAtRef.current < 8 * 60 * 1000) return; // user replied in the meantime
+          const alreadyOffered = messages.some(m => String(m.id).startsWith('idle_call_offer_'));
+          if (!alreadyOffered) {
+            const waLink = 'https://wa.me/573142332147';
+            const offerText = language === 'en'
+              ? `Would you like a sales advisor to call you? Just say "sí" and I will ask for your name, phone number and city so they can contact you. Or write to us directly on WhatsApp: ${waLink}`
+              : `¿Te gustaría que un asesor comercial te llame? Solo responde "sí" y te pido tu nombre, número de teléfono y ciudad para que te contacten. O escríbenos directamente por WhatsApp: ${waLink}`;
+            setMessages(prev => [...prev, {
+              id: `idle_call_offer_${Date.now()}`,
+              role: 'model',
+              text: offerText,
+              timestamp: new Date(),
+              skipFirestore: true
+            }]);
+            idleOfferMadeRef.current = true;
+            pendingCallRequest.current = true;
+            phoneAskedByBotRef.current = true; // next user message is treated as the call acceptance
+          }
+        }, offerDelay);
+      }
+    };
+
+    clearIdleTimers();
+    scheduleIdleTimers();
 
     return () => {
-      if (warningTimer) clearTimeout(warningTimer);
-      if (closeTimer) clearTimeout(closeTimer);
+      clearIdleTimers();
     };
   }, [messages[messages.length - 1]?.id, messages.filter(m => m.role === 'user').length, sessionStatus, conversationId, language]);
 
@@ -583,6 +585,14 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
   const lastAutoAckRef = useRef(0);
   const lastStaffMsgAtRef = useRef(0);
   const contactAlertSentRef = useRef(false);
+
+  // Temporizadores de inactividad: recordatorio (3 min) y oferta de llamada comercial (8 min)
+  const idleReminderRef = useRef<NodeJS.Timeout | null>(null);
+  const idleOfferRef = useRef<NodeJS.Timeout | null>(null);
+  const idleReminderSentRef = useRef(false); // recordatorio ya enviado esta sesión (una sola vez)
+  const idleOfferMadeRef = useRef(false);    // oferta de llamada ya enviada esta sesión (una sola vez)
+  const idleLastUserAtRef = useRef(Date.now()); // timestamp del último mensaje del usuario
+  const pendingCallRequest = useRef(false);  // el cliente respondió "sí" a la oferta de llamada por inactividad
   // Marca de tiempo de la solicitud humana: el barrido SLA (api/staff-sla-sweep.js) la usa
   // para saber cuánto lleva esperando el cliente.
   const escalationAtRef = useRef<string | null>(null);
@@ -766,6 +776,14 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
     setMessages(prev => [...prev, userMsg]);
     setInputText('');
 
+    // ── Reiniciar temporizador de inactividad ──
+    // Cualquier mensaje del usuario cancela recordatorio y oferta de llamada.
+    if (idleReminderRef.current) { clearTimeout(idleReminderRef.current); idleReminderRef.current = null; }
+    if (idleOfferRef.current) { clearTimeout(idleOfferRef.current); idleOfferRef.current = null; }
+    idleLastUserAtRef.current = Date.now();
+    // Los flags "ya enviado" se mantienen para evitar duplicados; se vuelve a programar
+    // pero no se dispara nada nuevo si ya se envió recordatorio u oferta esta sesión.
+
     // ── Contacto a demanda: si la IA pidió el contacto, este mensaje es su respuesta ──
     if (pendingPhoneRequest.current) {
       pendingPhoneRequest.current = false;
@@ -818,6 +836,44 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
       }
       phoneAskedByBotRef.current = false;
       // dijo "después" o no parece un número: se ignora y el flujo sigue normal
+    // ── Oferta de llamada por inactividad: el cliente aceptó "sí" a la llamada comercial ──
+    if (pendingCallRequest.current) {
+      pendingCallRequest.current = false;
+      phoneAskedByBotRef.current = false;
+      const skip = /^(no|despu[eé]s|luego|saltar|skip|n|no gracias)$/i.test(text.trim());
+      const phoneMatch = text.match(/(\+?\d[\d\s\-().]{6,})/);
+      const city = extractCity(text);
+      const namePart = !extractedPii?.name ? explicitName(text) : '';
+      if (!skip && (phoneMatch || city || namePart)) {
+        const merged: any = { ...(extractedPii || {}) };
+        if (phoneMatch && !merged.phone) merged.phone = phoneMatch[1].trim();
+        if (city && !merged.city) merged.city = city;
+        if (namePart && !merged.name) merged.name = namePart.charAt(0).toUpperCase() + namePart.slice(1);
+        setExtractedPii(merged);
+        if (conversationId) extractCustomerData(conversationId, merged).catch(console.warn);
+        const ack = language === 'en'
+          ? 'Perfect! I have saved your name, WhatsApp and city. A sales advisor will call you shortly.'
+          : '¡Perfecto! He guardado tu nombre, WhatsApp y ciudad. Un asesor comercial te llamará en breve.';
+        setMessages(prev => [...prev, { id: Date.now().toString(), role: 'model', text: ack, timestamp: new Date(), skipFirestore: true }]);
+        recordOnboardingTurn(conversationId, text, ack, 'phone', brandId).catch(() => {});
+        triggerEscalation({
+          type: 'contact',
+          priority: 'medium',
+          customerName: merged.name || '',
+          customerPhone: merged.phone || '',
+          customerEmail: merged.email || '',
+          city: merged.city || '',
+          motivo: 'Solicitud de llamada comercial por inactividad',
+          message: `El cliente aceptó una llamada comercial por inactividad: ${merged.name || 'sin nombre'} · ${merged.phone || 'sin teléfono'}${merged.city ? ` · Ciudad: ${merged.city}` : ''}`,
+          brand: brandId || 'unitec',
+          sessionId: conversationId || '',
+          transcript: messages.slice(-4).map((m) => ({ role: m.role, text: m.text })),
+        }).catch(console.error);
+        return;
+      }
+      phoneAskedByBotRef.current = false;
+      // dijo "no" o no dio datos de contacto: se ignora y el flujo sigue normal
+    }
     }
 
     // ── Bienvenida de 1 paso ───────────────────────────────────────────────────
@@ -1704,11 +1760,6 @@ const ChatTab: React.FC<ChatTabProps> = ({ quickActions, initialMessage, emergen
 };
 
 export default ChatTab;
-
-
-
-
-
 
 
 
