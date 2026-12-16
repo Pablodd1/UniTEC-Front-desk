@@ -1,3 +1,4 @@
+import { getDoc, setDoc } from './_firestore-rest.js';
 import { skipForeignCron } from './_cron-guard.js';
 // api/chatbot-watch.js — monitor del chatbot UniTEC. Cron cada 2 h.
 //
@@ -111,7 +112,10 @@ export function buildMessage(report) {
   const healthLine = health.status ? `Gemini ${health.status} (${health.latency || 0} ms)` : `Gemini sin datos`;
   const voiceLine = voice.ok ? 'voz OK' : `voz ${voice.status || 'sin respuesta'}`;
   const widgetLine = widget.ok ? 'widget OK' : `widget: ${escapeHtml((widget.problems || []).join(', ') || 'falla')}`;
-  lines.push(`<b>Servicios:</b> ${widgetLine} · ${healthLine} · ${voiceLine}`);
+  const bundleLine = report.bundle.expectedHash && report.bundle.changed
+    ? `bundle HASH CAMBIADO (${report.bundle.servedHash.slice(0,8)} ≠ ${report.bundle.expectedHash.slice(0,8)})`
+    : report.bundle.servedHash ? `bundle ${report.bundle.servedHash.slice(0,8)}` : 'bundle sin datos';
+  lines.push(`<b>Servicios:</b> ${widgetLine} · ${healthLine} · ${voiceLine} · ${bundleLine}`);
   lines.push(`<b>Precios:</b> ${integrity.mismatches} diferencias de valor, ${integrity.unitMismatches} de unidad (de ${integrity.checked} SKU)`);
   if (report.action) lines.push(`<b>Qué corregir hoy:</b> ${escapeHtml(report.action)}`);
   lines.push('');
@@ -131,6 +135,7 @@ function pickAction(report) {
     .map(([k, v]) => `${k}: ${v.error || (v.configured ? `HTTP ${v.status || '?'}` : 'sin configurar')}`);
   if (down.length) return `Canales caídos → ${down.join(' · ')}.`;
   if (!report.widget.ok) return 'El widget no carga en unitecusadesign.com: revisar el snippet embebido.';
+  if (report.bundle.expectedHash && report.bundle.changed) return `El bundle del frontend cambió (${report.bundle.servedHash.slice(0,8)} ≠ ${report.bundle.expectedHash.slice(0,8)}): verificar que el despliegue fue intencional.`;
   if (report.integrity.mismatches > 0 || report.integrity.unitMismatches > 0) return 'Precios inconsistentes entre catálogo y bot: definir fuente de verdad.';
   if (report.chat.p50 > 8000) return 'El chat está lento (>8 s): revisar carga del modelo.';
   return '';
@@ -175,6 +180,7 @@ export default async function handler(req, res) {
     widget: { ok: false, problems: [] },
     health: { status: '', latency: 0 },
     voice: { ok: false, status: 0 },
+    bundle: { ok: false, servedHash: '', expectedHash: '', changed: false },
     analytics: null,
     escalationHealth: null,
     recipients: { chatIds: [], via: 'sin destinatario' },
@@ -224,6 +230,38 @@ export default async function handler(req, res) {
   if (escHealth.ok) report.escalationHealth = escHealth.value;
   if (channels.ok) report.channels = channels.value;
 
+  // ── Hash del bundle servido (detecta deploys no intencionados o corruptos) ──
+  const bundleProbe = await soft(() => probe('/', { timeoutMs: 15000 }));
+  if (bundleProbe.ok && bundleProbe.value.text) {
+    const m = bundleProbe.value.text.match(/assets\/index-([A-Za-z0-9_-]+)\.js/);
+    if (m) {
+      report.bundle.servedHash = m[1];
+      // Hash esperado: se lee de config/main.monitorHash (se actualiza tras cada deploy válido)
+      const expectedDoc = await getDoc('config/main').catch(() => null);
+      const expected = String(expectedDoc?.fields?.monitorHash || '');
+      report.bundle.expectedHash = expected;
+      if (expected && m[1] !== expected) {
+        report.bundle.changed = true;
+        report.bundle.ok = false;
+      } else if (!expected) {
+        // Primera corrida: se toma el hash actual como baseline (sin alertar)
+        report.bundle.ok = true;
+        // Persistir el hash como baseline para futuras detección de cambios
+        try {
+          await setDoc('config/main', { monitorHash: m[1] }, ['monitorHash']);
+        } catch (_) { /* no crítico: se reintenta en la próxima corrida */ }
+      } else {
+        report.bundle.ok = true;
+      }
+    } else {
+      report.bundle.ok = false;
+      report.bundle.servedHash = 'no-encontrado';
+    }
+  } else {
+    report.bundle.ok = false;
+    report.bundle.servedHash = bundleProbe.error || 'sin-respuesta';
+  }
+
   // ── Severidad ─────────────────────────────────────────────────────────────
   const eh = report.escalationHealth;
   const ch = report.channels;
@@ -247,7 +285,8 @@ export default async function handler(req, res) {
     || report.escalations.staffNoShow > 0
     || report.chat.p50 > 8000
     || (report.health.status && report.health.status !== 'up')
-    || !report.voice.ok;
+    || !report.voice.ok
+    || (report.bundle.expectedHash && report.bundle.changed);
   report.status = red ? 'red' : yellow ? 'yellow' : 'green';
   report.action = pickAction(report);
 
@@ -281,7 +320,7 @@ export default async function handler(req, res) {
       chat: { passed: report.chat.passed, total: report.chat.total, p50: report.chat.p50, max: report.chat.max },
       escalations: report.escalations,
       integrity: report.integrity,
-      services: { widget: report.widget.ok, gemini: report.health.status, voice: report.voice.ok },
+      services: { widget: report.widget.ok, gemini: report.health.status, voice: report.voice.ok, bundle: report.bundle.ok },
       analytics: report.analytics,
       escalationHealth: report.escalationHealth,
       action: report.action,
@@ -316,7 +355,7 @@ export default async function handler(req, res) {
       stuck: report.escalations.stuckRequested,
     },
     integrity: { mismatches: report.integrity.mismatches, unitMismatches: report.integrity.unitMismatches },
-    services: { widget: report.widget.ok, gemini: report.health.status, voice: report.voice.ok },
+    services: { widget: report.widget.ok, gemini: report.health.status, voice: report.voice.ok, bundle: report.bundle.ok },
     channels: { telegram: !!report.channels?.telegram?.ok, email: !!report.channels?.email?.ok, sms: !!report.channels?.sms?.ok },
     telegram: report.telegram ? { sent: !!report.telegram.sent, via: recipients.via } : null,
     sendAttempted: !dryRun && shouldSend,
