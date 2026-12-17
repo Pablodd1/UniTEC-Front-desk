@@ -101,12 +101,16 @@ export function tightenReply(text) {
   if (!raw) return '';
   const urls = raw.match(/https?:\/\/[^\s)]+/g) || [];
   let short = raw;
-  const sentences = raw.split(/(?<=[.!?])\s+/).filter((s) => s.trim());
-  if (sentences.length > 3 || raw.length > 320) {
-    short = sentences.slice(0, 2).join(' ');
+  // Split on sentence endings (`.`, `!`, `?` + whitespace) but NOT after common
+  // abbreviations (Cra., Av., No., Nro., etc.). Otherwise "Cra. 42, Autopista Sur"
+  // is misread as a sentence break and a legit address reply is cut mid-address
+  // (e.g. "…local 274, Cra." — the Miami address and closing question were lost).
+  const sentences = raw.split(/(?<=[.!?])(?<!\b(?:Cra|Av|Ave|Cll|Calle|No|Nro|N°|Dr|Dra|Sr|Sra|Srta|St|Jr|Mt|Km|cm|mm|vs|etc|aprox|Ref|num|tel|WhatsApp)\.)\s+/).filter((s) => s.trim());
+  if (sentences.length > 4 || raw.length > 320) {
+    short = sentences.slice(0, 3).join(' ');
   }
-  if (short.length > 280 && !urls.length) {
-    short = short.slice(0, 277) + '...';
+  if (short.length > 360 && !urls.length) {
+    short = short.slice(0, 357) + '...';
   }
   const firstUrl = urls[0];
   if (firstUrl && !short.includes(firstUrl)) {
