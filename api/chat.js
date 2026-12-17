@@ -24,7 +24,7 @@ function isRateLimited(ip, limit = 120, windowMs = 60000) {
 // alerts BEFORE the AI context fills up and slows or stops the bot. Fire-and-forget so it
 // never adds latency to the user's chat response.
 import { inspectConversation } from './health.js';
-import { getSharedTraining } from './shared-training.js';
+import { getSharedTraining, extractOfficialResponse } from './shared-training.js';
 import { recordChatTurn } from './_record-chat-turn.js';
 import { normalizeHistory, catalogReply, tightenReply, detectEscalation, digitsFromSpelledPhone } from './turn-text.js';
 import { alertAnomaly } from './anomaly-alert.js';
@@ -392,6 +392,15 @@ ${_bp.rules}`;
       console.warn('Training injection skipped:', e?.message);
     }
 
+    // ── RESPUESTA OFICIAL LITERAL (config/main.trainingData) ──────────────────
+    // Nancy quiere que su plantilla de ubicación salga VERBATIM cuando pregunten
+    // dónde están ubicados. Se extrae el bloque "RESPUESTA OFICIAL AL CLIENTE" y se
+    // inyecta como directiva de máxima prioridad, por encima de las reglas de brevedad.
+    const officialResponse = extractOfficialResponse(sharedTrainingText);
+    if (officialResponse && officialResponse.length >= 40) {
+      instructions += `\n\n[RESPUESTA LITERAL OBLIGATORIA — MÁXIMA PRIORIDAD]: Existe una RESPUESTA OFICIAL que debes enviar LITERALMENTE (palabra por palabra, SIN resumirla, SIN parafrasearla y SIN acortarla) cuando el cliente pregunte por ubicación, dirección, sedes, showroom o "dónde están ubicados". Esta respuesta tiene prioridad sobre las reglas de brevedad. Envía EXACTAMENTE este texto, tal cual:\n\n${officialResponse}`;
+    }
+
     // ── Nombre del bot (config/main.botName) ─────────────────────────────────
     // La identidad estaba FIXED en el código ("Decky") en tres lugares (constants.ts, el guard de
     // abajo y el saludo del widget), así que la nota del administrador en el campo de
@@ -421,13 +430,16 @@ ${_bp.rules}`;
       const out = [];
       // Cada marcador del cliente ("…lo siguiente:", "manda el siguiente mensaje:") abre un literal
       // que corre hasta la línea en blanco / separador / final del blob.
-      const re = /(?:lo siguiente|la siguiente redacci[oó]n|siguiente mensaje|siguiente texto)\s*:?\s*/gi;
+      const re = /(?:lo siguiente|la siguiente redacci[oó]n|siguiente mensaje|siguiente texto|respuesta\s+oficial(?:\s+al\s+cliente)?)\s*:?\s*/gi;
       let m;
       while ((m = re.exec(t))) {
         const rest = t.slice(m.index + m[0].length);
         const lit = rest.split(/\n\s*\n|\n---|\r?\n\s*\r?\n/)[0].replace(/^["“'«]+|["”'»]+$/g, '').trim();
         if (lit.length >= 40) out.push(lit);
       }
+      // La RESPUESTA OFICIAL multi-párrafo se añade completa (el split por línea en
+      // blanco de arriba la cortaría en la primera sección).
+      if (officialResponse && officialResponse.length >= 40) out.push(officialResponse);
       return [...new Set(out)];
     })();
     const normPin = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();

@@ -77,3 +77,19 @@ export async function setSharedTraining(trainingData, { append = false } = {}) {
 export function getSharedTrainingMeta() {
   return { updatedAt: trainingCache.updatedAt, prevLength: trainingCache.prevLength, length: (trainingCache.data || '').length };
 }
+
+/** Extrae la "RESPUESTA OFICIAL AL CLIENTE" (o "respuesta oficial") del blob de
+ *  entrenamiento: el texto literal que el cliente quiere que el bot envíe VERBATIM
+ *  cuando preguntan por ubicación/dirección. Corre del marcador hasta la siguiente
+ *  cabecera de sección en MAYÚSCULAS (REGLAS DE COMPORTAMIENTO, OBJETIVO COMERCIAL…)
+ *  o hasta el final del blob, y devuelve el literal sin las comillas exteriores. */
+export function extractOfficialResponse(training) {
+  const t = String(training || '');
+  const m = /respuesta\s+oficial(?:\s+al\s+cliente)?\s*:?\s*/i.exec(t);
+  if (!m) return '';
+  let rest = t.slice(m.index + m[0].length);
+  const hdr = /^\s*[A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ0-9\s_-]{5,}:?\s*$/m.exec(rest);
+  let block = hdr ? rest.slice(0, hdr.index) : rest;
+  block = block.replace(/^[\s"«'“]+|[\s"»'”]+$/g, '').trim();
+  return block;
+}
