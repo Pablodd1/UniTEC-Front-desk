@@ -1294,9 +1294,13 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     Añadir sin borrar
                                 </button>
                                 <button 
-                                    onClick={() => handleSaveTraining(false)}
+                                    onClick={() => {
+                                        if (window.confirm('⚠️ Esto REEMPLAZARÁ todo el entrenamiento actual y borrará lo anterior (ubicación, reactivación, contactos, etc.). Para CONSERVAR lo anterior usa "Añadir sin borrar". ¿Continuar?')) {
+                                            handleSaveTraining(false);
+                                        }
+                                    }}
                                     disabled={isSavingTraining}
-                                    className="px-6 py-2.5 bg-brand-600 text-white rounded-xl text-xs font-bold shadow-lg hover:bg-brand-700 flex items-center gap-2 transition-all active:scale-95"
+                                    className="px-6 py-2.5 bg-red-600 text-white rounded-xl text-xs font-bold shadow-lg hover:bg-red-700 flex items-center gap-2 transition-all active:scale-95"
                                     title="Reemplaza TODO el contenido del cuadro por lo que hay escrito ahora"
                                 >
                                     {isSavingTraining ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
